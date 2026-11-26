@@ -3,6 +3,8 @@ import { User, Tag, Clock, Share2, ArrowRight, Check } from "lucide-react";
 import { ArtigoBlog } from "../types/blog";
 import { BlurImageBackground } from "./BlurImageBackground";
 
+import { getThematicCapaForArtigo } from "../utils/blogImages";
+
 interface BlogCardProps {
   artigo: ArtigoBlog;
   onRead: (artigo: ArtigoBlog) => void;
@@ -10,26 +12,6 @@ interface BlogCardProps {
   shareUrlOverride?: string;
   whiteLabelMode?: boolean;
 }
-
-const getCapaFallback = (categoria?: string) => {
-  const cat = categoria?.toLowerCase() || "";
-  if (cat.includes("ansiedade") || cat.includes("pânico")) {
-    return "https://images.unsplash.com/photo-1517842645767-c639042777db?auto=format&fit=crop&w=1000&q=85";
-  }
-  if (cat.includes("depress")) {
-    return "https://images.unsplash.com/photo-1499750310107-5fef28a66643?auto=format&fit=crop&w=1000&q=85";
-  }
-  if (cat.includes("carreira") || cat.includes("trabalho") || cat.includes("burnout") || cat.includes("empresa")) {
-    return "https://images.unsplash.com/photo-1488190211105-8b0e65b80b4e?auto=format&fit=crop&w=1000&q=85";
-  }
-  if (cat.includes("relacionamento") || cat.includes("família") || cat.includes("casal")) {
-    return "https://images.unsplash.com/photo-1519791883288-dc8bd696e667?auto=format&fit=crop&w=1000&q=85";
-  }
-  if (cat.includes("autocuidado") || cat.includes("bem-estar") || cat.includes("autoestima")) {
-    return "https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&w=1000&q=85";
-  }
-  return "https://images.unsplash.com/photo-1455390582262-044cdead277a?auto=format&fit=crop&w=1000&q=85";
-};
 
 export function BlogCard({ artigo, onRead, onSelectTag, shareUrlOverride, whiteLabelMode }: BlogCardProps) {
   const [copied, setCopied] = useState(false);
@@ -43,7 +25,7 @@ export function BlogCard({ artigo, onRead, onSelectTag, shareUrlOverride, whiteL
     }).catch(() => {});
   };
 
-  const capaImage = artigo.capaUrl || getCapaFallback(artigo.categoria);
+  const capaImage = getThematicCapaForArtigo(artigo);
 
   return (
     <div className="relative group h-full">
@@ -81,7 +63,7 @@ export function BlogCard({ artigo, onRead, onSelectTag, shareUrlOverride, whiteL
           </div>
 
           {/* Title */}
-          <h3 className="font-serif text-xl sm:text-2xl font-bold text-white group-hover:text-amber-200 transition-colors duration-300 leading-snug line-clamp-2 drop-shadow-sm">
+          <h3 className="font-serif text-xl sm:text-2xl font-bold text-white group-hover:text-amber-200 transition-colors duration-300 leading-snug drop-shadow-sm">
             {artigo.titulo}
           </h3>
 

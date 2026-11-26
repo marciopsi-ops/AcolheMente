@@ -31,11 +31,23 @@ import {
   Mail,
   Send,
   Eye,
-  BadgeAlert
+  BadgeAlert,
+  Cake,
+  RefreshCw,
 } from "lucide-react";
-import { formatProfessionalName } from "../utils/formatters";
+import { formatProfessionalName, formatWhatsAppPhone } from "../utils/formatters";
+import {
+  AniversariantePaciente,
+  buildAniversarioAlertItemId,
+  coletarAniversariantesDasVias,
+  gerarMensagemAniversarioFallback,
+} from "../utils/aniversarios";
+import {
+  enviarMensagemAniversarioPaciente,
+  marcarAniversarioEnviadoManualmente,
+} from "../lib/birthdayReminderService";
 
-export type DemandType = "alert" | "pendency" | "task" | "message";
+export type DemandType = "alert" | "pendency" | "task" | "message" | "birthday";
 
 export interface GestaoDemandItem {
   id: string;
@@ -46,11 +58,13 @@ export interface GestaoDemandItem {
   timestamp: number;
   treated: boolean;
   priority?: "alta" | "media" | "baixa";
+  birthdayObj?: AniversariantePaciente;
 }
 
 export interface GestaoEntityCard {
   entityId: string;
   entityType: "paciente" | "profissional" | "empresa" | "apoio_solidario" | "doacao" | "compliance";
+  entityTrack?: "acessivel" | "corporativo" | "externo";
   entityName: string;
   entitySubtitle: string;
   entityContact?: string;
@@ -65,6 +79,8 @@ export interface GestaoEntityCard {
 
 interface GestaoEsteiraTarefasProps {
   acolhimentos: any[];
+  fichasCorporativas?: any[];
+  pacientesExternos?: any[];
   profissionaisLeads: any[];
   profissionaisAtivos: any[];
   empresasLeads: any[];
@@ -80,12 +96,15 @@ interface GestaoEsteiraTarefasProps {
   onSelectProfissional: (prof: any) => void;
   onSelectEmpresa: (empresa: any) => void;
   onNavigateToTab: (tab: any) => void;
+  onShowToast?: (msg: string, type?: "success" | "error" | "info") => void;
   formatDateSafely: (val: any) => string;
   formatDateTimeSafely: (val: any) => string;
 }
 
 export function GestaoEsteiraTarefas({
   acolhimentos,
+  fichasCorporativas = [],
+  pacientesExternos = [],
   profissionaisLeads,
   profissionaisAtivos,
   empresasLeads,
@@ -101,6 +120,7 @@ export function GestaoEsteiraTarefas({
   onSelectProfissional,
   onSelectEmpresa,
   onNavigateToTab,
+  onShowToast,
   formatDateSafely,
   formatDateTimeSafely,
 }: GestaoEsteiraTarefasProps) {
@@ -109,6 +129,8 @@ export function GestaoEsteiraTarefas({
   const [sortOrder, setSortOrder] = useState<"fifo" | "recent" | "priority">("fifo");
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
+  const [sendingBirthdayId, setSendingBirthdayId] = useState<string | null>(null);
+  const [sentBirthdayIds, setSentBirthdayIds] = useState<Set<string>>(() => new Set());
 
   const toggleExpandCard = (entityId: string) => {
     setExpandedCards((prev) => ({ ...prev, [entityId]: !prev[entityId] }));
@@ -659,9 +681,83 @@ export function GestaoEsteiraTarefas({
       }
     });
 
+    // 7. ANIVERSÁRIOS DE PACIENTES ATIVOS EM TODAS AS VIAS (ACESSÍVEIS, CORPORATIVOS E EXTERNOS)
+    const anoAtual = new Date().getFullYear();
+    const aniversarios = coletarAniversariantesDasVias({
+      acolhimentos,
+      fichasCorporativas,
+      pacientesExternos,
+      onlyActive: true,
+      scope: "gestao",
+    }).filter((aniv) => {
+      const itemId = buildAniversarioAlertItemId(aniv.via, aniv.id, anoAtual);
+      return (
+        aniv.diasRestantes <= 7 &&
+        !aniv.enviadoEsteAno &&
+        !sentBirthdayIds.has(itemId) &&
+        !treatedItemIds.has(itemId)
+      );
+    });
+
+    aniversarios.forEach((aniv) => {
+      const itemId = buildAniversarioAlertItemId(aniv.via, aniv.id, anoAtual);
+      const bdayTimestamp =
+        aniv.diasRestantes === 0
+          ? Date.now() - 86400000
+          : Date.now() - Math.max(0, 7 - aniv.diasRestantes) * 3600000;
+
+      const bdayItem: GestaoDemandItem = {
+        id: itemId,
+        type: "birthday",
+        title:
+          aniv.diasRestantes === 0
+            ? `🎂 Aniversário Hoje: ${aniv.primeiroNome}`
+            : aniv.diasRestantes === 1
+              ? `🎂 Aniversário Amanhã (${String(aniv.dia).padStart(2, "0")}/${String(aniv.mes).padStart(2, "0")})`
+              : `🎂 Aniversário em ${aniv.diasRestantes} dias (${String(aniv.dia).padStart(2, "0")}/${String(aniv.mes).padStart(2, "0")})`,
+        desc: `${aniv.nome} completa aniversário em ${String(aniv.dia).padStart(2, "0")}/${String(aniv.mes).padStart(2, "0")}${aniv.idadeAoCompletar !== null ? ` (${aniv.idadeAoCompletar} anos)` : ""} • Via ${aniv.viaLabel}${aniv.empresaNome ? ` (${aniv.empresaNome})` : ""}.`,
+        date: `${String(aniv.dia).padStart(2, "0")}/${String(aniv.mes).padStart(2, "0")}`,
+        timestamp: bdayTimestamp,
+        treated: false,
+        priority: aniv.diasRestantes === 0 ? "alta" : "media",
+        birthdayObj: aniv,
+      };
+
+      const targetEntityId =
+        aniv.via === "acessivel" ? aniv.id : `${aniv.via}-${aniv.id}`;
+      const existingCard = cards.find(
+        (c) => c.entityType === "paciente" && c.entityId === targetEntityId
+      );
+
+      if (existingCard) {
+        existingCard.items.push(bdayItem);
+        existingCard.oldestTimestamp = Math.min(existingCard.oldestTimestamp, bdayTimestamp);
+        existingCard.newestTimestamp = Math.max(existingCard.newestTimestamp, bdayTimestamp);
+        if (aniv.diasRestantes === 0) existingCard.hasCriticalAlert = true;
+      } else {
+        cards.push({
+          entityId: targetEntityId,
+          entityType: "paciente",
+          entityTrack: aniv.via,
+          entityName: aniv.nome,
+          entitySubtitle: `${aniv.viaLabel} • Nascimento: ${aniv.dataNascimentoFmt}${aniv.empresaNome ? ` • ${aniv.empresaNome}` : ""}${aniv.profissionalNome ? ` • Psic.: ${aniv.profissionalNome}` : ""}`,
+          entityContact: aniv.telefone,
+          entityEmail: aniv.email,
+          entityBadge: `🎂 ${aniv.viaLabel}`,
+          entityRawObj: aniv.rawDoc,
+          items: [bdayItem],
+          oldestTimestamp: bdayTimestamp,
+          newestTimestamp: bdayTimestamp,
+          hasCriticalAlert: aniv.diasRestantes === 0,
+        });
+      }
+    });
+
     return cards;
   }, [
     acolhimentos,
+    fichasCorporativas,
+    pacientesExternos,
     profissionaisLeads,
     profissionaisAtivos,
     empresasLeads,
@@ -670,6 +766,7 @@ export function GestaoEsteiraTarefas({
     complianceMessages,
     profissionaisAtCapacity,
     treatedItemIds,
+    sentBirthdayIds,
   ]);
 
   // Filter and sort the Esteira
@@ -809,12 +906,23 @@ export function GestaoEsteiraTarefas({
             Mensagem / Nota
           </span>
         );
+      case "birthday":
+        return (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
+            <Cake className="w-3 h-3 text-rose-600" />
+            Aniversário
+          </span>
+        );
     }
   };
 
   const handleOpenEntity = (card: GestaoEntityCard) => {
     if (card.entityType === "paciente") {
-      onSelectAcolhimento(card.entityRawObj);
+      if (card.entityTrack === "corporativo") {
+        onNavigateToTab("triagemCorporativa");
+      } else {
+        onSelectAcolhimento(card.entityRawObj);
+      }
     } else if (card.entityType === "profissional") {
       onSelectProfissional(card.entityRawObj);
     } else if (card.entityType === "empresa") {
@@ -1074,6 +1182,7 @@ export function GestaoEsteiraTarefas({
             {[
               { id: "all", label: "Todos os Tipos" },
               { id: "alert", label: "🚨 Alertas Críticos" },
+              { id: "birthday", label: "🎂 Aniversários" },
               { id: "task", label: "⚡ Triagens & Acolhimento" },
               { id: "pendency", label: "⏳ Pendências Documentais" },
               { id: "message", label: "💬 Mensagens & Notas" },
@@ -1282,7 +1391,81 @@ export function GestaoEsteiraTarefas({
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                            <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-center">
+                              {item.type === "birthday" && item.birthdayObj && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      sendingBirthdayId === item.id ||
+                                      (!item.birthdayObj.telefone && !item.birthdayObj.email)
+                                    }
+                                    onClick={async () => {
+                                      const bday = item.birthdayObj!;
+                                      setSendingBirthdayId(item.id);
+                                      try {
+                                        const res = await enviarMensagemAniversarioPaciente(bday);
+                                        if (res.success) {
+                                          setSentBirthdayIds((prev) => new Set(prev).add(item.id));
+                                          onToggleTreatedItem(item.id);
+                                          onShowToast?.(
+                                            `Parabéns automático enviado para ${bday.primeiroNome}!`,
+                                            "success"
+                                          );
+                                        } else {
+                                          onShowToast?.(
+                                            res.error || "Falha no envio automático. Utilize o WhatsApp Web.",
+                                            "error"
+                                          );
+                                        }
+                                      } finally {
+                                        setSendingBirthdayId(null);
+                                      }
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-rose-600 text-white hover:bg-rose-700 transition-all flex items-center gap-1 shadow-2xs disabled:opacity-50 cursor-pointer"
+                                    title="Enviar mensagem automática de aniversário (WhatsApp/E-mail)"
+                                  >
+                                    {sendingBirthdayId === item.id ? (
+                                      <RefreshCw className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Cake className="w-3 h-3" />
+                                    )}
+                                    <span>Enviar Automático</span>
+                                  </button>
+
+                                  {item.birthdayObj.telefone && (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const bday = item.birthdayObj!;
+                                        const cleanPhone = formatWhatsAppPhone(bday.telefone);
+                                        const msg = gerarMensagemAniversarioFallback(bday);
+                                        window.open(
+                                          cleanPhone
+                                            ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`
+                                            : `https://wa.me/?text=${encodeURIComponent(msg)}`,
+                                          "_blank"
+                                        );
+                                        const ok = await marcarAniversarioEnviadoManualmente(bday, "whatsapp_web");
+                                        if (ok) {
+                                          setSentBirthdayIds((prev) => new Set(prev).add(item.id));
+                                          onToggleTreatedItem(item.id);
+                                          onShowToast?.(
+                                            `WhatsApp Web aberto e parabéns de ${bday.primeiroNome} registrado!`,
+                                            "success"
+                                          );
+                                        }
+                                      }}
+                                      className="px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200 transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
+                                      title="Abrir WhatsApp Web com mensagem de aniversário"
+                                    >
+                                      <ExternalLink className="w-3 h-3" />
+                                      <span>WhatsApp Web</span>
+                                    </button>
+                                  )}
+                                </>
+                              )}
+
                               <button
                                 type="button"
                                 onClick={() => onToggleTreatedItem(item.id)}

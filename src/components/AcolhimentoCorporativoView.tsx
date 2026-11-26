@@ -352,6 +352,7 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
   const [dependentesCadastrados, setDependentesCadastrados] = useState<any[]>([]);
   const [colaboradorNome, setColaboradorNome] = useState("");
   const [colaboradorWhatsapp, setColaboradorWhatsapp] = useState("");
+  const [colaboradorDataNascimento, setColaboradorDataNascimento] = useState("");
   const [selectedCargoId, setSelectedCargoId] = useState<string>("");
   
   // Titular vs Dependente
@@ -399,6 +400,9 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
       }
       if (titularEncontrado.telefone || titularEncontrado.whatsapp) {
         setColaboradorWhatsapp(titularEncontrado.telefone || titularEncontrado.whatsapp || "");
+      }
+      if (titularEncontrado.dataNascimento) {
+        setColaboradorDataNascimento(titularEncontrado.dataNascimento);
       }
 
       // Buscar dependentes ativos cadastrados para este titular
@@ -1053,6 +1057,7 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
         codigoAcesso: empresaValidated.codigoAcesso,
         colaboradorNome: colaboradorNome.trim(),
         colaboradorWhatsapp: colaboradorWhatsapp.trim(),
+        dataNascimento: colaboradorDataNascimento.trim() || "",
         cargoId: selectedCargoId,
         cargoNome: cargoObj?.nome || "Colaborador",
         beneficiarioTipo: beneficiarioTipo, // "titular" | "dependente"
@@ -1445,6 +1450,22 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
                     className="w-full text-xs sm:text-sm px-4 py-2.5 bg-warm/30 border border-soft rounded-xl focus:outline-none focus:border-forest text-forest"
                   />
                 </div>
+              </div>
+
+              {/* DATA DE NASCIMENTO OPCIONAL (para lembretes automáticos de aniversário) */}
+              <div className="space-y-1.5 max-w-xs">
+                <label className="text-xs font-bold uppercase tracking-wider text-forest/80">
+                  Data de Nascimento <span className="text-forest/50 font-normal normal-case">(opcional)</span>
+                </label>
+                <input
+                  type="date"
+                  value={colaboradorDataNascimento}
+                  onChange={(e) => setColaboradorDataNascimento(e.target.value)}
+                  className="w-full text-xs sm:text-sm px-4 py-2.5 bg-warm/30 border border-soft rounded-xl focus:outline-none focus:border-forest text-forest"
+                />
+                <p className="text-[11px] text-forest/60">
+                  Usada apenas para lembretes de cuidado e datas comemorativas no seu acompanhamento.
+                </p>
               </div>
 
               {/* SELEÇÃO DO CARGO NA EMPRESA */}

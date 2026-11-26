@@ -72,6 +72,9 @@ export const NOTIFICATION_AVAILABLE_VARIABLES: NotificationVariableInfo[] = [
   { tag: "{link_proposta}", label: "Link da Proposta", example: "https://acolhemente.com.br/?view=proposta&id=123" },
   { tag: "{link_pagamento}", label: "Link do Pagamento / Stripe", example: "https://buy.stripe.com/acolhemente" },
   { tag: "{empresa}", label: "Nome da Empresa", example: "Tech Inovação S.A." },
+  { tag: "{idade}", label: "Idade ao Completar", example: "32 anos" },
+  { tag: "{data_nascimento}", label: "Data de Nascimento", example: "17/11/1994" },
+  { tag: "{via_acesso}", label: "Via de Atendimento", example: "Acessível / Corporativo / Externa" },
   { tag: "{data}", label: "Data Atual", example: new Date().toLocaleDateString("pt-BR") },
   { tag: "{plataforma}", label: "Nome da Plataforma", example: "Projeto AcolheMente Saúde" },
 ];

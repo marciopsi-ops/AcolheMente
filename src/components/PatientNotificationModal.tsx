@@ -23,6 +23,7 @@ import { triggerEmail } from "../lib/emailService";
 import { getNotificationTriggers } from "../lib/notificationRulesService";
 import { NotificationTrigger } from "../types/notificationRules";
 import { getEmpresaPin } from "../types/corporativo";
+import { parseDataNascimentoParts } from "../utils/aniversarios";
 
 export interface UserProfileSummary {
   uid?: string;
@@ -229,6 +230,16 @@ export const PatientNotificationModal: React.FC<PatientNotificationModalProps> =
       ? `${origin}/?prof=${profUid}`
       : `${origin}/?view=profissionais`;
 
+    const rawDob = target?.dataNascimento || target?.pacienteDataNascimento || target?.colaboradorDataNascimento || target?.nascimento || "";
+    const dobParts = parseDataNascimentoParts(rawDob);
+    const dataNascFmt = dobParts ? dobParts.rawFmt : String(rawDob || "");
+    const idadeAnosStr = dobParts?.ano ? `${new Date().getFullYear() - dobParts.ano} anos` : "";
+    const viaAcessoLabel = target?.empresaId && target?.servicoId
+      ? "Corporativo"
+      : target?.tipo === "externo"
+        ? "Carteira Externa"
+        : target?.viaAcesso || "Acessível";
+
     const replacements: Record<string, string> = {
       "{nome}": patientName,
       "[NOME]": patientName,
@@ -247,8 +258,6 @@ export const PatientNotificationModal: React.FC<PatientNotificationModalProps> =
       "[VALOR_SESSAO]": valorSessao,
       "{frequencia}": frequencia,
       "[FREQUENCIA]": frequencia,
-      "{valor_mensal}": calculatedValorMensal,
-      "[VALOR_MENSAL]": calculatedValorMensal,
       "{link_proposta}": linkProposta,
       "[LINK_PROPOSTA]": linkProposta,
       "{link_contrato}": linkContrato,
@@ -259,6 +268,8 @@ export const PatientNotificationModal: React.FC<PatientNotificationModalProps> =
       "[LINK_FICHA_EMPRESA]": linkFichaEmpresa,
       "{link_perfil_profissional}": linkPerfilProf,
       "[LINK_PERFIL_PROFISSIONAL]": linkPerfilProf,
+      "{valor_mensal}": calculatedValorMensal,
+      "[VALOR_MENSAL]": calculatedValorMensal,
       "{empresa}": empresaNome,
       "[EMPRESA]": empresaNome,
       "{nomeEmpresa}": empresaNome,
@@ -277,6 +288,12 @@ export const PatientNotificationModal: React.FC<PatientNotificationModalProps> =
       "[PLATAFORMA]": "Projeto AcolheMente Saúde",
       "{data}": new Date().toLocaleDateString("pt-BR"),
       "[DATA]": new Date().toLocaleDateString("pt-BR"),
+      "{data_nascimento}": dataNascFmt,
+      "[DATA_NASCIMENTO]": dataNascFmt,
+      "{idade}": idadeAnosStr,
+      "[IDADE]": idadeAnosStr,
+      "{via_acesso}": viaAcessoLabel,
+      "[VIA_ACESSO]": viaAcessoLabel,
     };
 
     Object.entries(replacements).forEach(([key, val]) => {
@@ -366,6 +383,13 @@ export const PatientNotificationModal: React.FC<PatientNotificationModalProps> =
           subject: "AcolheMente - Lembrete de Sessão",
           body: `Olá, *{primeiro_nome}*! Tudo bem?\n\nPassando para lembrar sobre a regularização referente à nossa última sessão de acompanhamento clínico ({valor_sessao}).\n\nCaso já tenha efetuado a transferência/Pix, favor desconsiderar ou enviar o comprovante.\n\nUm abraço e até o nosso próximo encontro!`,
         },
+        {
+          id: "aniversario",
+          name: "🎂 Feliz Aniversário ao Paciente",
+          category: "operacional",
+          subject: "Feliz Aniversário, {primeiro_nome}! 🎂🌿 - AcolheMente",
+          body: `Olá, *{primeiro_nome}*! 🎂✨\n\nHoje é um dia muito especial e não poderíamos deixar de celebrar a sua vida!\n\nDesejo a você um *Feliz Aniversário*, com muita saúde emocional, leveza, conquistas e momentos significativos neste novo ciclo.\n\nCom carinho,\n*{profissional}* · Projeto AcolheMente Saúde 🌿`,
+        },
       ];
     }
 
@@ -418,6 +442,13 @@ export const PatientNotificationModal: React.FC<PatientNotificationModalProps> =
         category: "operacional",
         subject: "AcolheMente - Documentos Pendentes na sua Ficha",
         body: `Olá *{primeiro_nome}*!\n\nConstatamos que há dados complementares ou documentos pendentes no seu cadastro junto à Ficha de Bordo do Projeto AcolheMente.\n\nPara mantermos a conformidade do seu prontuário clínico e a segurança dos seus atendimentos, solicitamos que nos envie as informações solicitadas assim que possível.\n\nMuito obrigado pela colaboração!`,
+      },
+      {
+        id: "aniversario",
+        name: "🎂 Feliz Aniversário ao Paciente",
+        category: "operacional",
+        subject: "Feliz Aniversário, {primeiro_nome}! 🎂🌿 - Projeto AcolheMente Saúde",
+        body: `Olá, *{primeiro_nome}*! 🎂✨\n\nHoje é um dia muito especial e toda a equipe do *Projeto AcolheMente Saúde* não poderia deixar de celebrar a sua vida!\n\nDesejamos um *Feliz Aniversário*, repleto de saúde emocional, leveza, conquistas e momentos significativos no seu novo ciclo.\n\nConte sempre conosco! 🌿`,
       },
     ];
   }, [isEmpresa, isProfissional]);
@@ -622,14 +653,35 @@ export const PatientNotificationModal: React.FC<PatientNotificationModalProps> =
     } else if (selectedTemplateId === "alta_clinica") {
       updates.altaClinicaComunicada = true;
       updates.altaClinicaComunicadaEm = new Date().toISOString();
+    } else if (
+      (selectedTemplateId === "aniversario" ||
+        selectedTemplateId === "regua_aniversario_paciente") &&
+      (whatsSent || emailSent)
+    ) {
+      updates.aniversarioUltimoEnvioAno = new Date().getFullYear();
+      updates.aniversarioUltimoEnvioEm = new Date().toISOString();
+      updates.aniversarioUltimoEnvioCanais = {
+        email: emailSent,
+        whatsapp: whatsSent,
+        automatico: false,
+        manual: true,
+      };
     }
+
+    const targetCollection =
+      target._collection ||
+      (target.empresaId && target.servicoId
+        ? "triagem_corporativa"
+        : target.tipo === "externo"
+          ? "pacientes"
+          : "acolhimentos");
 
     if (Object.keys(updates).length > 0 && target.id) {
       try {
-        await updateDoc(doc(db, "acolhimentos", target.id), updates);
+        await updateDoc(doc(db, targetCollection, target.id), updates);
         if (onTargetUpdated) onTargetUpdated(updates);
       } catch (e) {
-        console.error("Error updating acolhimento:", e);
+        console.error("Error updating paciente doc:", e);
       }
     }
 

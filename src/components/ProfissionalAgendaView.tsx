@@ -34,6 +34,10 @@ import {
   UserPlus,
   UserX,
   GripVertical,
+  Cake,
+  Send,
+  Mail,
+  RefreshCw,
 } from "lucide-react";
 import {
   collection,
@@ -49,9 +53,20 @@ import {
   getDocs,
 } from "firebase/firestore";
 import { db, auth, handleFirestoreError, OperationType } from "../lib/firebase";
-import { formatProfessionalName } from "../utils/formatters";
+import { formatProfessionalName, formatWhatsAppPhone } from "../utils/formatters";
 import { Acolhimento } from "./ProfissionalEsteiraTarefas";
 import { hasIntegrarFeatures } from "../types/planosProfissionais";
+import {
+  AniversariantePaciente,
+  coletarAniversariantesDasVias,
+  gerarMensagemAniversarioFallback,
+  getDiaMesKeyFromDate,
+  getDiaMesKeyFromIso,
+} from "../utils/aniversarios";
+import {
+  enviarMensagemAniversarioPaciente,
+  marcarAniversarioEnviadoManualmente,
+} from "../lib/birthdayReminderService";
 
 export interface AgendamentoSessao {
   id: string;
@@ -251,6 +266,10 @@ export function ProfissionalAgendaView({
   const [showNovoModal, setShowNovoModal] = useState(false);
   const [showPlanoAvancadoModal, setShowPlanoAvancadoModal] = useState(false);
   const [showNovoPacienteExternoModal, setShowNovoPacienteExternoModal] = useState(false);
+  const [showAniversariantesModal, setShowAniversariantesModal] = useState(false);
+  const [bdayModalTab, setBdayModalTab] = useState<"hoje" | "7dias" | "mes">("hoje");
+  const [sendingAgendaBdayId, setSendingAgendaBdayId] = useState<string | null>(null);
+  const [sentAgendaBdayIds, setSentAgendaBdayIds] = useState<Set<string>>(() => new Set());
   const [selectedAgendamentoParaEditar, setSelectedAgendamentoParaEditar] = useState<AgendamentoSessao | null>(null);
   const [agendamentoParaExcluir, setAgendamentoParaExcluir] = useState<AgendamentoSessao | null>(null);
 
@@ -271,6 +290,76 @@ export function ProfissionalAgendaView({
   const showToast = (msg: string) => {
     setToastMensagem(msg);
     setTimeout(() => setToastMensagem(null), 3500);
+  };
+
+  // Aniversariantes ativos nas 3 vias do profissional
+  const aniversariantesVias = useMemo(() => {
+    return coletarAniversariantesDasVias({
+      acolhimentos: pacientesAtivos,
+      fichasCorporativas,
+      pacientesExternos,
+      onlyActive: true,
+      scope: "profissional",
+    });
+  }, [pacientesAtivos, fichasCorporativas, pacientesExternos]);
+
+  const aniversariantesPorDiaMes = useMemo(() => {
+    const map = new Map<string, AniversariantePaciente[]>();
+    aniversariantesVias.forEach((a) => {
+      const list = map.get(a.diaMesKey) || [];
+      list.push(a);
+      map.set(a.diaMesKey, list);
+    });
+    return map;
+  }, [aniversariantesVias]);
+
+  const aniversariantesHoje = useMemo(
+    () => aniversariantesVias.filter((a) => a.diasRestantes === 0),
+    [aniversariantesVias]
+  );
+  const aniversariantesProximos7 = useMemo(
+    () => aniversariantesVias.filter((a) => a.diasRestantes <= 7),
+    [aniversariantesVias]
+  );
+  const aniversariantesMesSelecionado = useMemo(() => {
+    const mesAlvo = currentDate.getMonth() + 1;
+    return aniversariantesVias
+      .filter((a) => a.mes === mesAlvo)
+      .sort((a, b) => a.dia - b.dia);
+  }, [aniversariantesVias, currentDate]);
+
+  const handleAgendaSendBirthday = async (pac: AniversariantePaciente) => {
+    const uniqueKey = `${pac.collectionName}:${pac.id}`;
+    setSendingAgendaBdayId(uniqueKey);
+    try {
+      const res = await enviarMensagemAniversarioPaciente(pac, {
+        profissionalNomeOverride: profissionalNome,
+      });
+      if (res.success) {
+        setSentAgendaBdayIds((prev) => new Set(prev).add(uniqueKey));
+        showToast(`🎂 Mensagem automática enviada para ${pac.primeiroNome}!`);
+      } else {
+        showToast(res.error || "Não foi possível enviar automaticamente. Use o WhatsApp Web.");
+      }
+    } finally {
+      setSendingAgendaBdayId(null);
+    }
+  };
+
+  const handleAgendaBirthdayWhatsApp = async (pac: AniversariantePaciente) => {
+    const cleanPhone = formatWhatsAppPhone(pac.telefone || "");
+    const msg = gerarMensagemAniversarioFallback(pac, profissionalNome);
+    window.open(
+      cleanPhone
+        ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`
+        : `https://wa.me/?text=${encodeURIComponent(msg)}`,
+      "_blank"
+    );
+    const ok = await marcarAniversarioEnviadoManualmente(pac, "whatsapp_web");
+    if (ok) {
+      setSentAgendaBdayIds((prev) => new Set(prev).add(`${pac.collectionName}:${pac.id}`));
+      showToast(`WhatsApp Web aberto e aniversário de ${pac.primeiroNome} registrado!`);
+    }
   };
 
   // Form State para Novo / Editar Agendamento
@@ -1659,12 +1748,49 @@ export function ProfissionalAgendaView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Botão de Aniversariantes nas 3 vias */}
+          <button
+            type="button"
+            onClick={() => {
+              setBdayModalTab(
+                aniversariantesHoje.length > 0
+                  ? "hoje"
+                  : aniversariantesProximos7.length > 0
+                    ? "7dias"
+                    : "mes"
+              );
+              setShowAniversariantesModal(true);
+            }}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              aniversariantesHoje.length > 0
+                ? "bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100 shadow-2xs"
+                : "bg-warm/60 border-soft text-forest hover:bg-warm"
+            }`}
+            title="Ver aniversariantes nas vias Acessível, Corporativo e Externa"
+          >
+            <Cake className={`w-3.5 h-3.5 ${aniversariantesHoje.length > 0 ? "text-rose-600" : "text-forest/70"}`} />
+            <span>Aniversariantes</span>
+            {(aniversariantesHoje.length > 0 || aniversariantesProximos7.length > 0) && (
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                  aniversariantesHoje.length > 0
+                    ? "bg-rose-600 text-white"
+                    : "bg-forest/15 text-forest"
+                }`}
+              >
+                {aniversariantesHoje.length > 0
+                  ? `${aniversariantesHoje.length} hoje`
+                  : aniversariantesProximos7.length}
+              </span>
+            )}
+          </button>
+
           {/* Botão de Novo Agendamento */}
           <button
             type="button"
             onClick={() => handleOpenNovoAgendamento()}
-            className="w-full sm:w-auto px-3.5 py-1.5 rounded-lg bg-forest hover:bg-forest/90 text-white font-semibold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all cursor-pointer hover:shadow-xs"
+            className="flex-1 sm:flex-initial px-3.5 py-1.5 rounded-lg bg-forest hover:bg-forest/90 text-white font-semibold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-all cursor-pointer hover:shadow-xs"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Novo Agendamento</span>
@@ -2076,6 +2202,66 @@ export function ProfissionalAgendaView({
             </button>
           </div>
 
+          {(() => {
+            const bdaysDia = aniversariantesPorDiaMes.get(getDiaMesKeyFromDate(currentDate)) || [];
+            if (bdaysDia.length === 0) return null;
+            return (
+              <div className="bg-rose-50/70 border border-rose-200 rounded-2xl p-3 sm:p-4 flex flex-col gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-rose-900">
+                  <Cake className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>Aniversariantes deste dia ({bdaysDia.length}):</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {bdaysDia.map((pac) => {
+                    const uniqueKey = `${pac.collectionName}:${pac.id}`;
+                    const jaEnviado = pac.enviadoEsteAno || sentAgendaBdayIds.has(uniqueKey);
+                    return (
+                      <div
+                        key={uniqueKey}
+                        className="bg-white border border-rose-200 rounded-xl px-3 py-2 flex flex-wrap items-center gap-2 text-xs shadow-2xs"
+                      >
+                        <div>
+                          <span className="font-bold text-forest">{pac.nome}</span>
+                          <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-warm border border-soft text-forest/75 font-semibold">
+                            {pac.viaLabel}
+                          </span>
+                        </div>
+                        {jaEnviado ? (
+                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                            ✓ Enviado
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {(pac.telefone || pac.email) && (
+                              <button
+                                type="button"
+                                disabled={sendingAgendaBdayId === uniqueKey}
+                                onClick={() => handleAgendaSendBirthday(pac)}
+                                className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Send className="w-2.5 h-2.5" />
+                                <span>Enviar Automático</span>
+                              </button>
+                            )}
+                            {pac.telefone && (
+                              <button
+                                type="button"
+                                onClick={() => handleAgendaBirthdayWhatsApp(pac)}
+                                className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold cursor-pointer"
+                              >
+                                WhatsApp
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Grade Horária do Dia com Suporte a Rolagem Vertical Fluida */}
           <div className="bg-white rounded-2xl border border-soft shadow-xs p-3 sm:p-5 flex flex-col gap-3">
             <div className="w-full">
@@ -2471,27 +2657,46 @@ export function ProfissionalAgendaView({
               <div className="min-w-[780px] xl:min-w-0 pb-3">
                 {/* Header dos 7 dias */}
                 <div className="grid grid-cols-7 border-b border-soft bg-warm/40 text-center">
-                  {diasDaSemana.map((dia) => (
-                    <div
-                      key={dia.dataStr}
-                      className={`py-3 px-1 border-r last:border-r-0 border-soft ${
-                        dia.isHoje ? "bg-forest/5 font-bold" : ""
-                      }`}
-                    >
-                      <span className="block text-[11px] font-semibold text-forest/60 uppercase">
-                        {dia.diaSemanaNome}
-                      </span>
-                      <span
-                        className={`inline-block mt-0.5 text-sm sm:text-base font-bold ${
-                          dia.isHoje
-                            ? "w-7 h-7 leading-7 rounded-full bg-forest text-white"
-                            : "text-forest"
+                  {diasDaSemana.map((dia) => {
+                    const bdaysDia = aniversariantesPorDiaMes.get(getDiaMesKeyFromIso(dia.dataStr)) || [];
+                    return (
+                      <div
+                        key={dia.dataStr}
+                        className={`py-3 px-1 border-r last:border-r-0 border-soft ${
+                          dia.isHoje ? "bg-forest/5 font-bold" : ""
                         }`}
                       >
-                        {dia.diaNumero}
-                      </span>
-                    </div>
-                  ))}
+                        <span className="block text-[11px] font-semibold text-forest/60 uppercase">
+                          {dia.diaSemanaNome}
+                        </span>
+                        <div className="flex items-center justify-center gap-1 mt-0.5">
+                          <span
+                            className={`inline-block text-sm sm:text-base font-bold ${
+                              dia.isHoje
+                                ? "w-7 h-7 leading-7 rounded-full bg-forest text-white"
+                                : "text-forest"
+                            }`}
+                          >
+                            {dia.diaNumero}
+                          </span>
+                          {bdaysDia.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBdayModalTab("7dias");
+                                setShowAniversariantesModal(true);
+                              }}
+                              title={`Aniversário: ${bdaysDia.map((b) => b.nome).join(", ")}`}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold hover:bg-rose-200 cursor-pointer"
+                            >
+                              <Cake className="w-2.5 h-2.5" />
+                              {bdaysDia.length > 1 && <span>{bdaysDia.length}</span>}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 {/* Colunas de Sessões de cada dia */}
@@ -2796,6 +3001,7 @@ export function ProfissionalAgendaView({
                   for (let dia = 1; dia <= totalDiasMes; dia++) {
                     const dataStr = `${ano}-${String(mes + 1).padStart(2, "0")}-${String(dia).padStart(2, "0")}`;
                     const sessoesDoDia = agendamentosPorData.get(dataStr) || [];
+                    const bdaysDiaMes = aniversariantesPorDiaMes.get(getDiaMesKeyFromIso(dataStr)) || [];
                     const isHoje =
                       dia === hoje.getDate() &&
                       mes === hoje.getMonth() &&
@@ -2811,7 +3017,7 @@ export function ProfissionalAgendaView({
                             : "bg-white border-soft hover:bg-warm/30"
                         }`}
                       >
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-1">
                           <span
                             className={`text-xs font-bold ${
                               isHoje
@@ -2821,11 +3027,28 @@ export function ProfissionalAgendaView({
                           >
                             {dia}
                           </span>
-                          {sessoesDoDia.length > 0 && (
-                            <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-forest/10 text-forest">
-                              {sessoesDoDia.length}
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1">
+                            {bdaysDiaMes.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setBdayModalTab("mes");
+                                  setShowAniversariantesModal(true);
+                                }}
+                                title={`Aniversariante(s): ${bdaysDiaMes.map((b) => `${b.nome} (${b.viaLabel})`).join(", ")}`}
+                                className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 border border-rose-200 hover:bg-rose-200"
+                              >
+                                <Cake className="w-2.5 h-2.5" />
+                                {bdaysDiaMes.length > 1 && <span>{bdaysDiaMes.length}</span>}
+                              </button>
+                            )}
+                            {sessoesDoDia.length > 0 && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-forest/10 text-forest">
+                                {sessoesDoDia.length}
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         <div className="flex flex-col gap-0.5 mt-1 overflow-hidden">
@@ -4156,6 +4379,163 @@ export function ProfissionalAgendaView({
                 )}
                 <span>Confirmar Horário e Mover</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 9B. MODAL DE ANIVERSARIANTES NAS 3 VIAS */}
+      {showAniversariantesModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in">
+          <div className="bg-white w-full max-w-2xl max-h-[88vh] rounded-3xl border border-soft shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-soft bg-warm/50 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-100 text-rose-600 border border-rose-200 flex items-center justify-center shrink-0">
+                  <Cake className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-serif text-base sm:text-lg font-bold text-forest leading-tight">
+                    Aniversariantes da Carteira
+                  </h3>
+                  <p className="text-[11px] text-forest/70">
+                    Pacientes ativos das vias Acessível, Corporativa e Externa
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAniversariantesModal(false)}
+                className="p-1.5 rounded-full text-forest/50 hover:text-forest hover:bg-white transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-5 pt-3 pb-2 border-b border-soft flex flex-wrap items-center gap-1.5 bg-warm/20">
+              {[
+                { id: "hoje", label: `Hoje (${aniversariantesHoje.length})` },
+                { id: "7dias", label: `Próximos 7 dias (${aniversariantesProximos7.length})` },
+                {
+                  id: "mes",
+                  label: `${currentDate.toLocaleDateString("pt-BR", { month: "long" })} (${aniversariantesMesSelecionado.length})`,
+                },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setBdayModalTab(t.id as any)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize transition-all cursor-pointer ${
+                    bdayModalTab === t.id
+                      ? "bg-forest text-white shadow-2xs"
+                      : "bg-white text-forest/70 border border-soft hover:bg-warm"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-3 flex-1">
+              {(() => {
+                const listaModal =
+                  bdayModalTab === "hoje"
+                    ? aniversariantesHoje
+                    : bdayModalTab === "7dias"
+                      ? aniversariantesProximos7
+                      : aniversariantesMesSelecionado;
+
+                if (listaModal.length === 0) {
+                  return (
+                    <div className="py-10 text-center text-xs text-forest/60 bg-warm/20 rounded-2xl border border-dashed border-soft">
+                      <Cake className="w-8 h-8 text-forest/25 mx-auto mb-2" />
+                      Nenhum paciente aniversariante com data cadastrada neste período.
+                    </div>
+                  );
+                }
+
+                return listaModal.map((pac) => {
+                  const uniqueKey = `${pac.collectionName}:${pac.id}`;
+                  const jaEnviado = pac.enviadoEsteAno || sentAgendaBdayIds.has(uniqueKey);
+                  const isSending = sendingAgendaBdayId === uniqueKey;
+
+                  return (
+                    <div
+                      key={uniqueKey}
+                      className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        pac.diasRestantes === 0 && !jaEnviado
+                          ? "bg-rose-50/40 border-rose-200"
+                          : "bg-white border-soft"
+                      }`}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-sm text-forest">{pac.nome}</span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-warm border border-soft text-forest/80">
+                            {pac.viaLabel}
+                          </span>
+                          {pac.diasRestantes === 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white">
+                              🎂 Hoje
+                            </span>
+                          )}
+                          {jaEnviado && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              ✓ Enviado {new Date().getFullYear()}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-forest/70">
+                          Data: <strong>{pac.dataNascimentoFmt}</strong>
+                          {pac.idadeAoCompletar !== null ? ` • ${pac.idadeAoCompletar} anos` : ""}
+                          {pac.empresaNome ? ` • ${pac.empresaNome}` : ""}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-3 text-[11px] text-forest/65">
+                          {pac.telefone && (
+                            <span className="inline-flex items-center gap-1 font-mono">
+                              <Phone className="w-3 h-3 text-emerald-600" />
+                              {pac.telefone}
+                            </span>
+                          )}
+                          {pac.email && (
+                            <span className="inline-flex items-center gap-1">
+                              <Mail className="w-3 h-3 text-sky-600" />
+                              {pac.email}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0 justify-end">
+                        {pac.telefone && (
+                          <button
+                            type="button"
+                            onClick={() => handleAgendaBirthdayWhatsApp(pac)}
+                            className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>WhatsApp</span>
+                          </button>
+                        )}
+                        {(pac.telefone || pac.email) && (
+                          <button
+                            type="button"
+                            disabled={isSending}
+                            onClick={() => handleAgendaSendBirthday(pac)}
+                            className="px-3 py-1.5 rounded-xl bg-forest hover:bg-forest/90 text-white text-xs font-semibold flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-50"
+                          >
+                            {isSending ? (
+                              <RefreshCw className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Send className="w-3 h-3" />
+                            )}
+                            <span>{jaEnviado ? "Reenviar" : "Enviar Automático"}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
             </div>
           </div>
         </div>

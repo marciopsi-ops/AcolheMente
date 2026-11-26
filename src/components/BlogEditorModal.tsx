@@ -21,11 +21,14 @@ import {
   Upload,
   User,
   BookOpen,
-  ClipboardPaste
+  ClipboardPaste,
+  Image as ImageIcon,
 } from "lucide-react";
 import { addDoc, collection, doc, serverTimestamp, updateDoc } from "firebase/firestore";
 import { auth, db } from "../lib/firebase";
 import { ArtigoBlog } from "../types/blog";
+import { CURATED_BLOG_PRESET_IMAGES, getThematicCapaForArtigo } from "../utils/blogImages";
+import { compressThematicImage } from "../utils/eventImageHelper";
 
 interface BlogEditorModalProps {
   isOpen: boolean;
@@ -93,8 +96,25 @@ export function BlogEditorModal({
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setUploadingImage(true);
+      const compressed = await compressThematicImage(file, 1200);
+      setCapaUrl(compressed);
+    } catch (err: any) {
+      alert(err?.message || "Erro ao processar imagem.");
+    } finally {
+      setUploadingImage(false);
+      if (e.target) e.target.value = "";
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -476,6 +496,90 @@ export function BlogEditorModal({
                 placeholder="Ex: Entenda os principais gatilhos da ansiedade e estratégias baseadas em evidências."
                 className="w-full px-4 py-2.5 rounded-xl border border-soft bg-warm/20 text-forest placeholder:text-forest/40 focus:outline-none focus:border-forest/50 focus:bg-white text-sm"
               />
+            </div>
+          </div>
+
+          {/* Imagem de Capa do Artigo (Capa Temática Variada & Presets) */}
+          <div className="bg-warm/30 p-4 sm:p-5 rounded-2xl border border-soft space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <label className="text-xs font-bold text-forest uppercase tracking-wider flex items-center gap-1.5">
+                <ImageIcon className="w-4 h-4 text-forest/70" />
+                Imagem de Capa do Artigo (Capa Temática Variada)
+              </label>
+              <div className="flex items-center gap-2 flex-wrap">
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  onChange={handleFileChange}
+                  accept="image/*"
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploadingImage}
+                  className="px-3 py-1 bg-forest hover:bg-forest/90 text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1 cursor-pointer shadow-2xs disabled:opacity-50"
+                  title="Fazer upload de uma imagem do seu computador"
+                >
+                  <Upload className="w-3.5 h-3.5 text-sun" />
+                  <span>{uploadingImage ? "Processando..." : "Fazer Upload"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const randomThematic = getThematicCapaForArtigo({ titulo: titulo || "Artigo", categoria });
+                    setCapaUrl(randomThematic);
+                  }}
+                  className="px-3 py-1 bg-white hover:bg-sun/40 text-forest border border-soft rounded-lg text-xs font-bold transition-all flex items-center gap-1 cursor-pointer shadow-2xs"
+                  title="Sortear ou atribuir automaticamente uma imagem temática variada para este tema"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-sun-dark" />
+                  <span>Sortear Imagem</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-3 items-center">
+              <input
+                type="url"
+                value={capaUrl}
+                onChange={(e) => setCapaUrl(e.target.value)}
+                placeholder="https://images.unsplash.com/... (ou selecione uma das opções temáticas abaixo)"
+                className="flex-1 w-full px-4 py-2.5 rounded-xl border border-soft bg-white text-forest placeholder:text-forest/40 focus:outline-none focus:border-forest/50 text-xs font-mono"
+              />
+              <div className="w-16 h-12 rounded-xl bg-forest/10 border border-soft overflow-hidden shrink-0 flex items-center justify-center relative">
+                {capaUrl ? (
+                  <img src={capaUrl} alt="Capa" className="w-full h-full object-cover" />
+                ) : (
+                  <img src={getThematicCapaForArtigo({ titulo: titulo || "Artigo", categoria })} alt="Capa Temática Automática" className="w-full h-full object-cover opacity-80" />
+                )}
+              </div>
+            </div>
+
+            {/* Presets Temáticos Rápidos */}
+            <div className="space-y-1.5 pt-1">
+              <span className="text-[10px] uppercase font-bold text-forest/50 block">Ou escolha um estilo visual temático com um clique:</span>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {CURATED_BLOG_PRESET_IMAGES.map((preset, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => setCapaUrl(preset.url)}
+                    className={`flex items-center gap-2 p-1.5 rounded-xl border text-left transition-all cursor-pointer truncate ${
+                      capaUrl === preset.url
+                        ? "bg-forest text-white border-forest shadow-xs"
+                        : "bg-white hover:bg-warm/60 text-forest border-soft"
+                    }`}
+                    title={preset.label}
+                  >
+                    <div className="w-7 h-7 rounded-lg overflow-hidden shrink-0 border border-white/20">
+                      <img src={preset.url} alt={preset.label} className="w-full h-full object-cover" />
+                    </div>
+                    <span className="text-[11px] font-semibold truncate">{preset.label}</span>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 

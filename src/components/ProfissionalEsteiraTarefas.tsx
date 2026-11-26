@@ -36,6 +36,7 @@ import {
   Lock,
   TrendingUp,
   Building2,
+  Cake,
 } from "lucide-react";
 import type { EmpresaClienteB2B } from "../types/empresaB2B";
 import {
@@ -46,6 +47,16 @@ import {
   isRegistroAtivoParaReajuste,
   parseValorMonetarioSeguro,
 } from "../utils/reajusteAnual";
+import {
+  AniversariantePaciente,
+  buildAniversarioAlertItemId,
+  coletarAniversariantesDasVias,
+  gerarMensagemAniversarioFallback,
+} from "../utils/aniversarios";
+import {
+  enviarMensagemAniversarioPaciente,
+  marcarAniversarioEnviadoManualmente,
+} from "../lib/birthdayReminderService";
 import { buildWelcomeFirstContactMessage, formatWhatsAppPhone } from "../utils/formatters";
 export interface UserProfile {
   uid?: string;
@@ -79,7 +90,8 @@ export type ProfDemandType =
   | "system"
   | "profile"
   | "inactivation"
-  | "reajuste";
+  | "reajuste"
+  | "aniversario";
 
 export interface ProfDemandItem {
   id: string;
@@ -91,7 +103,8 @@ export interface ProfDemandItem {
   treated: boolean;
   priority?: "alta" | "media" | "baixa";
   patientObj?: Acolhimento;
-  actionType?: "accept" | "contract" | "profile" | "view_patient" | "whatsapp" | "reajuste";
+  birthdayObj?: AniversariantePaciente;
+  actionType?: "accept" | "contract" | "profile" | "view_patient" | "whatsapp" | "reajuste" | "aniversario";
 }
 
 export interface ProfEntityCard {
@@ -134,6 +147,7 @@ interface ProfissionalEsteiraTarefasProps {
   onNavigateToTab: (tab: any) => void;
   onAcceptPaciente: (paciente: Acolhimento) => Promise<void> | void;
   onDevolverPaciente: (paciente: Acolhimento) => void;
+  onToast?: (msg: string, type?: "success" | "error" | "info") => void;
   formatDateSafely: (val: any) => string;
   formatDateTimeSafely: (val: any) => string;
 }
@@ -154,6 +168,7 @@ export function ProfissionalEsteiraTarefas({
   onNavigateToTab,
   onAcceptPaciente,
   onDevolverPaciente,
+  onToast,
   formatDateSafely,
   formatDateTimeSafely,
 }: ProfissionalEsteiraTarefasProps) {
@@ -163,6 +178,8 @@ export function ProfissionalEsteiraTarefas({
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [isAcceptingId, setIsAcceptingId] = useState<string | null>(null);
+  const [sendingBirthdayItemId, setSendingBirthdayItemId] = useState<string | null>(null);
+  const [sentBirthdayItemIds, setSentBirthdayItemIds] = useState<Set<string>>(() => new Set());
 
   const toggleExpandCard = (entityId: string) => {
     setExpandedCards((prev) => ({ ...prev, [entityId]: !prev[entityId] }));
@@ -618,6 +635,89 @@ export function ProfissionalEsteiraTarefas({
       }
     }
 
+    // 1E. ANIVERSÁRIOS DE PACIENTES ATIVOS (ACESSÍVEIS ACEITOS, CORPORATIVOS E CARTEIRA EXTERNA)
+    const anoAtual = new Date().getFullYear();
+    const aniversariosProximos = coletarAniversariantesDasVias({
+      acolhimentos: meusPacientes.filter((p) => p.atribuicaoStatus === "Aceito"),
+      fichasCorporativas,
+      pacientesExternos,
+      onlyActive: true,
+      scope: "profissional",
+    }).filter(
+      (aniv) =>
+        aniv.diasRestantes <= 7 &&
+        !aniv.enviadoEsteAno &&
+        !sentBirthdayItemIds.has(buildAniversarioAlertItemId(aniv.via, aniv.id, anoAtual))
+    );
+
+    aniversariosProximos.forEach((aniv) => {
+      const itemId = buildAniversarioAlertItemId(aniv.via, aniv.id, anoAtual);
+      const entityId =
+        aniv.via === "acessivel"
+          ? `paciente-${aniv.id}`
+          : aniv.via === "externo"
+            ? `paciente-ext-${aniv.id}`
+            : `paciente-corp-${aniv.id}`;
+
+      const tituloAniv =
+        aniv.diasRestantes === 0
+          ? `🎂 Aniversário Hoje: ${aniv.primeiroNome}`
+          : aniv.diasRestantes === 1
+            ? `🎂 Aniversário Amanhã (${String(aniv.dia).padStart(2, "0")}/${String(aniv.mes).padStart(2, "0")})`
+            : `🎂 Aniversário em ${aniv.diasRestantes} dias (${String(aniv.dia).padStart(2, "0")}/${String(aniv.mes).padStart(2, "0")})`;
+
+      const descAniv =
+        aniv.diasRestantes === 0
+          ? `Hoje é aniversário de ${aniv.nome}${aniv.idadeAoCompletar !== null ? ` (${aniv.idadeAoCompletar} anos)` : ""} • Via ${aniv.viaLabel}. Envie os parabéns pela automação (WhatsApp/E-mail) ou abra o WhatsApp Web.`
+          : `Aniversário de ${aniv.nome} em ${String(aniv.dia).padStart(2, "0")}/${String(aniv.mes).padStart(2, "0")}${aniv.idadeAoCompletar !== null ? ` (${aniv.idadeAoCompletar} anos)` : ""} • Via ${aniv.viaLabel}.`;
+
+      const bdayItem: ProfDemandItem = {
+        id: itemId,
+        type: "aniversario",
+        title: tituloAniv,
+        desc: descAniv,
+        date: `${String(aniv.dia).padStart(2, "0")}/${String(aniv.mes).padStart(2, "0")}`,
+        timestamp: Date.now() + (aniv.diasRestantes === 0 ? 35000 : 18000 - aniv.diasRestantes * 1000),
+        treated: treatedItemIds.has(itemId),
+        priority: aniv.diasRestantes === 0 ? "alta" : "media",
+        patientObj: aniv.via === "acessivel" ? aniv.rawDoc : undefined,
+        birthdayObj: aniv,
+        actionType: "aniversario",
+      };
+
+      const existingCard = cards.find((c) => c.entityId === entityId);
+      if (existingCard) {
+        existingCard.items.push(bdayItem);
+        existingCard.oldestTimestamp = Math.min(existingCard.oldestTimestamp, bdayItem.timestamp);
+        existingCard.newestTimestamp = Math.max(existingCard.newestTimestamp, bdayItem.timestamp);
+        if (bdayItem.priority === "alta" && !bdayItem.treated) {
+          existingCard.hasCriticalAlert = true;
+        }
+      } else {
+        cards.push({
+          entityId,
+          entityType:
+            aniv.via === "acessivel"
+              ? "paciente"
+              : aniv.via === "externo"
+                ? "paciente_externo"
+                : "paciente_corporativo",
+          entityName: aniv.nome,
+          entitySubtitle: `${aniv.viaLabel} • Nascimento: ${aniv.dataNascimentoFmt}${aniv.empresaNome ? ` • ${aniv.empresaNome}` : ""}`,
+          entityContact: aniv.telefone,
+          entityEmail: aniv.email,
+          entityBadge: aniv.viaLabel,
+          patientObj: aniv.via === "acessivel" ? aniv.rawDoc : undefined,
+          externalPatientObj: aniv.via === "externo" ? aniv.rawDoc : undefined,
+          corporateFichaObj: aniv.via === "corporativo" ? aniv.rawDoc : undefined,
+          items: [bdayItem],
+          oldestTimestamp: bdayItem.timestamp,
+          newestTimestamp: bdayItem.timestamp,
+          hasCriticalAlert: bdayItem.priority === "alta" && !bdayItem.treated,
+        });
+      }
+    });
+
     return cards;
   })();
 
@@ -649,6 +749,10 @@ export function ProfissionalEsteiraTarefas({
     (sum, c) => sum + c.items.filter((i) => i.type === "reajuste" && !i.treated).length,
     0
   );
+  const pendingAniversariosCount = allCards.reduce(
+    (sum, c) => sum + c.items.filter((i) => i.type === "aniversario" && !i.treated).length,
+    0
+  );
 
   // Filtered and Sorted Cards
   const filteredCards = (() => {
@@ -663,6 +767,7 @@ export function ProfissionalEsteiraTarefas({
         if (filterCategory === "assignment" && item.type !== "assignment") return false;
         if (filterCategory === "contract" && item.type !== "contract") return false;
         if (filterCategory === "reajuste" && item.type !== "reajuste") return false;
+        if (filterCategory === "aniversario" && item.type !== "aniversario") return false;
         if (filterCategory === "alert" && item.type !== "alert") return false;
         if (filterCategory === "system" && item.type !== "system") return false;
         if (filterCategory === "profile" && item.type !== "profile") return false;
@@ -729,6 +834,8 @@ export function ProfissionalEsteiraTarefas({
         return "bg-blue-50 text-blue-800 border-blue-200";
       case "reajuste":
         return "bg-amber-50 text-amber-900 border-amber-200";
+      case "aniversario":
+        return "bg-rose-50 text-rose-800 border-rose-200";
       case "alert":
         return "bg-red-50 text-red-800 border-red-200";
       case "inactivation":
@@ -749,6 +856,8 @@ export function ProfissionalEsteiraTarefas({
         return "Contrato Pendente";
       case "reajuste":
         return "Reajuste Anual";
+      case "aniversario":
+        return "Aniversário";
       case "alert":
         return "Alerta da Coordenação";
       case "inactivation":
@@ -769,6 +878,8 @@ export function ProfissionalEsteiraTarefas({
         return <FileSignature className="w-3.5 h-3.5 text-blue-600" />;
       case "reajuste":
         return <TrendingUp className="w-3.5 h-3.5 text-amber-700" />;
+      case "aniversario":
+        return <Cake className="w-3.5 h-3.5 text-rose-600" />;
       case "alert":
         return <AlertTriangle className="w-3.5 h-3.5 text-red-600" />;
       case "inactivation":
@@ -1044,6 +1155,7 @@ export function ProfissionalEsteiraTarefas({
               {[
                 { id: "all", name: "Todos os Tipos" },
                 { id: "assignment", name: "Novos Pacientes", count: pendingAcceptanceCount },
+                { id: "aniversario", name: "🎂 Aniversários", count: pendingAniversariosCount },
                 { id: "reajuste", name: "Reajustes Anuais", count: pendingReajustesCount },
                 { id: "contract", name: "Contratos", count: pendingContractsCount },
                 { id: "alert", name: "Alertas Gestão", count: pendingAlertsCount },
@@ -1432,6 +1544,84 @@ export function ProfissionalEsteiraTarefas({
                                 </button>
                               )}
 
+                              {/* Special action for Aniversário */}
+                              {item.type === "aniversario" && item.birthdayObj && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      sendingBirthdayItemId === item.id ||
+                                      (!item.birthdayObj.telefone && !item.birthdayObj.email)
+                                    }
+                                    onClick={async () => {
+                                      const bday = item.birthdayObj!;
+                                      setSendingBirthdayItemId(item.id);
+                                      try {
+                                        const res = await enviarMensagemAniversarioPaciente(bday, {
+                                          profissionalNomeOverride: profile?.name || (profile as any)?.nome,
+                                        });
+                                        if (res.success) {
+                                          setSentBirthdayItemIds((prev) => new Set(prev).add(item.id));
+                                          onToggleTreatedItem(item.id);
+                                          onToast?.(
+                                            `Parabéns automático enviado para ${bday.primeiroNome}!`,
+                                            "success"
+                                          );
+                                        } else {
+                                          onToast?.(
+                                            res.error || "Não foi possível enviar automaticamente. Use o WhatsApp Web.",
+                                            "error"
+                                          );
+                                        }
+                                      } finally {
+                                        setSendingBirthdayItemId(null);
+                                      }
+                                    }}
+                                    className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-xs disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {sendingBirthdayItemId === item.id ? (
+                                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Cake className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>Enviar Parabéns</span>
+                                  </button>
+
+                                  {item.birthdayObj.telefone && (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const bday = item.birthdayObj!;
+                                        const cleanPhone = formatWhatsAppPhone(bday.telefone);
+                                        const msg = gerarMensagemAniversarioFallback(
+                                          bday,
+                                          profile?.name || (profile as any)?.nome
+                                        );
+                                        window.open(
+                                          cleanPhone
+                                            ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`
+                                            : `https://wa.me/?text=${encodeURIComponent(msg)}`,
+                                          "_blank"
+                                        );
+                                        const ok = await marcarAniversarioEnviadoManualmente(bday, "whatsapp_web");
+                                        if (ok) {
+                                          setSentBirthdayItemIds((prev) => new Set(prev).add(item.id));
+                                          onToggleTreatedItem(item.id);
+                                          onToast?.(
+                                            `WhatsApp Web aberto e aniversário de ${bday.primeiroNome} registrado.`,
+                                            "success"
+                                          );
+                                        }
+                                      }}
+                                      className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-semibold transition-colors flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <ExternalLink className="w-3 h-3" />
+                                      <span>WhatsApp Web</span>
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+
                               {/* Special action for Profile */}
                               {item.type === "profile" && (
                                 <button
@@ -1447,6 +1637,7 @@ export function ProfissionalEsteiraTarefas({
                               {item.type !== "assignment" &&
                                 item.type !== "contract" &&
                                 item.type !== "reajuste" &&
+                                item.type !== "aniversario" &&
                                 item.type !== "profile" &&
                                 card.patientObj && (
                                   <button

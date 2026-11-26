@@ -58,6 +58,7 @@ import {
   TERAPIA_ANTERIOR_OPCOES,
 } from "../constants/opcoesCadastroPaciente";
 import { buildWelcomeFirstContactMessage, formatWhatsAppPhone } from "../utils/formatters";
+import { calcularIdadePacienteAtual } from "../utils/aniversarios";
 
 interface FichaPacienteExternoModalProps {
   paciente: any;
@@ -659,7 +660,10 @@ export function FichaPacienteExternoModal({
     currentPaciente.dataNascimento ||
     currentPaciente.pacienteDataNascimento ||
     currentPaciente.colaboradorDataNascimento ||
+    currentPaciente.nascimento ||
     "";
+
+  const idadePacienteInfo = calcularIdadePacienteAtual(currentPaciente);
 
   const telDisplay =
     currentPaciente.telefone ||
@@ -917,245 +921,284 @@ export function FichaPacienteExternoModal({
               : "bg-gradient-to-r from-emerald-50/50 via-white to-warm/40"
           }`}
         >
-          <div className="flex justify-between items-center gap-2">
-            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
-              <div
-                className={`p-1.5 sm:p-2.5 rounded-xl shadow-xs shrink-0 flex items-center justify-center text-white ${
-                  isCorporativo ? "bg-forest" : "bg-forest"
+          {(() => {
+            const originBadgeEl = isCorporativo ? (
+              <span className="text-[9px] sm:text-[10px] font-extrabold uppercase px-1.5 sm:px-2 py-0.5 rounded-md bg-blue-50 text-blue-900 border border-blue-200 shrink-0 flex items-center gap-1">
+                <Building2 className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-blue-700" />
+                Convênio Corporativo
+              </span>
+            ) : currentPaciente.viaAcesso === "Triagem Acessível" || currentPaciente.tipo === "acolhimento" ? (
+              <span className="text-[9px] sm:text-[10px] font-extrabold uppercase px-1.5 sm:px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200 shrink-0">
+                Valor Acessível
+              </span>
+            ) : (
+              <span className="text-[9px] sm:text-[10px] font-extrabold uppercase px-1.5 sm:px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0">
+                Carteira Particular
+              </span>
+            );
+
+            const statusBadgeEl = isCorporativo ? (
+              <span
+                className={`text-[9px] sm:text-[10px] font-extrabold uppercase px-1.5 sm:px-2 py-0.5 rounded-md border shrink-0 ${
+                  statusCorp === "paciente"
+                    ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                    : statusCorp === "solicitacao_servico"
+                      ? "bg-amber-50 text-amber-900 border-amber-300"
+                      : statusCorp === "alta"
+                        ? "bg-blue-50 text-blue-800 border-blue-200"
+                        : "bg-rose-50 text-rose-800 border-rose-200"
                 }`}
               >
-                {isCorporativo ? (
-                  <Building2 className="w-4 h-4 sm:w-5 sm:h-5 text-sun" />
+                {statusCorp === "paciente"
+                  ? "Em Atendimento"
+                  : statusCorp === "solicitacao_servico"
+                    ? "Solicitação Pendente"
+                    : statusCorp === "alta"
+                      ? "Alta Clínica"
+                      : "Atendimento Interrompido"}
+              </span>
+            ) : (
+              <span
+                className={`text-[9px] sm:text-[10px] font-extrabold uppercase px-2 sm:px-2.5 py-0.5 rounded-full border shrink-0 ${
+                  !statusAtual || statusAtual === "Em Atendimento" || statusAtual === "Ativo"
+                    ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+                    : statusAtual === "Em Pausa" || statusAtual === "Standby"
+                      ? "bg-amber-100 text-amber-900 border-amber-300"
+                      : statusAtual === "Concluído" || statusAtual === "Alta"
+                        ? "bg-blue-100 text-blue-800 border-blue-200"
+                        : "bg-rose-100 text-rose-800 border-rose-200"
+                }`}
+              >
+                {!statusAtual || statusAtual === "Em Atendimento" || statusAtual === "Ativo"
+                  ? "Em Atendimento"
+                  : statusAtual}
+              </span>
+            );
+
+            const metadataItemsEl = (
+              <>
+                <span className="font-mono text-forest/60 shrink-0">
+                  #{currentPaciente.id?.slice(0, 6)}
+                </span>
+
+                {cpfDisplay ? (
+                  <>
+                    <span aria-hidden="true" className="text-forest/30">·</span>
+                    <span className="font-mono text-forest/70">CPF: {cpfDisplay}</span>
+                  </>
                 ) : (
-                  <User className="w-4 h-4 sm:w-5 sm:h-5" />
+                  <>
+                    <span aria-hidden="true" className="text-forest/30">·</span>
+                    <span className="text-amber-700 font-semibold">CPF pendente</span>
+                  </>
                 )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-wrap">
-                  <h3
-                    className="font-serif text-sm sm:text-2xl text-forest font-bold truncate leading-tight"
-                    title={nomeDisplay}
-                  >
-                    {nomeDisplay}
-                  </h3>
 
-                  {/* Identificação de Origem (Respeitando Sigilo Corporativo para o Psicólogo) */}
-                  {isCorporativo ? (
-                    <span className="text-[9px] sm:text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-blue-50 text-blue-900 border border-blue-200 shrink-0 flex items-center gap-1">
-                      <Building2 className="w-3 h-3 text-blue-700" />
-                      Convênio Corporativo
-                    </span>
-                  ) : currentPaciente.viaAcesso === "Triagem Acessível" || currentPaciente.tipo === "acolhimento" ? (
-                    <span className="text-[9px] sm:text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200 shrink-0">
-                      Valor Acessível
-                    </span>
-                  ) : (
-                    <span className="text-[9px] sm:text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0">
-                      Carteira Particular
-                    </span>
-                  )}
-
-                  {/* Status do Tratamento */}
-                  {isCorporativo ? (
-                    <span
-                      className={`text-[9px] sm:text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md border shrink-0 ${
-                        statusCorp === "paciente"
-                          ? "bg-emerald-50 text-emerald-800 border-emerald-200"
-                          : statusCorp === "solicitacao_servico"
-                            ? "bg-amber-50 text-amber-900 border-amber-300"
-                            : statusCorp === "alta"
-                              ? "bg-blue-50 text-blue-800 border-blue-200"
-                              : "bg-rose-50 text-rose-800 border-rose-200"
-                      }`}
-                    >
-                      {statusCorp === "paciente"
-                        ? "Em Atendimento"
-                        : statusCorp === "solicitacao_servico"
-                          ? "Solicitação Pendente"
-                          : statusCorp === "alta"
-                            ? "Alta Clínica"
-                            : "Atendimento Interrompido"}
-                    </span>
-                  ) : (
-                    <span
-                      className={`text-[9px] sm:text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded-full border shrink-0 ${
-                        !statusAtual || statusAtual === "Em Atendimento" || statusAtual === "Ativo"
-                          ? "bg-emerald-100 text-emerald-800 border-emerald-200"
-                          : statusAtual === "Em Pausa" || statusAtual === "Standby"
-                            ? "bg-amber-100 text-amber-900 border-amber-300"
-                            : statusAtual === "Concluído" || statusAtual === "Alta"
-                              ? "bg-blue-100 text-blue-800 border-blue-200"
-                              : "bg-rose-100 text-rose-800 border-rose-200"
-                      }`}
-                    >
-                      {!statusAtual || statusAtual === "Em Atendimento" || statusAtual === "Ativo"
-                        ? "Em Atendimento"
-                        : statusAtual}
-                    </span>
-                  )}
-                </div>
-
-                {/* Linha 2: Metadados Limpos com Separadores Tipográficos */}
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] sm:text-[11px] font-medium text-forest/70 mt-0.5 tabular-nums">
-                  <span className="font-mono text-forest/60 shrink-0">
-                    #{currentPaciente.id?.slice(0, 6)}
-                  </span>
-
-                  {cpfDisplay ? (
-                    <>
-                      <span aria-hidden="true" className="text-forest/30">·</span>
-                      <span className="font-mono text-forest/70">CPF: {cpfDisplay}</span>
-                    </>
-                  ) : (
-                    <>
-                      <span aria-hidden="true" className="text-forest/30">·</span>
-                      <span className="text-amber-700 font-semibold">CPF pendente</span>
-                    </>
-                  )}
-
-                  {isCorporativo ? (
-                    <>
-                      {effectiveRole !== "profissional" && currentPaciente.empresaNome && (
-                        <>
-                          <span aria-hidden="true" className="text-forest/30">·</span>
-                          <span className="font-semibold text-forest/80">
-                            {currentPaciente.empresaNome}
-                          </span>
-                        </>
-                      )}
-                      {currentPaciente.servicoNome && (
-                        <>
-                          <span aria-hidden="true" className="text-forest/30">·</span>
-                          <span className="text-forest/75 truncate max-w-[220px]">
-                            {currentPaciente.servicoNome}
-                          </span>
-                        </>
-                      )}
-                      {currentPaciente.beneficiarioTipo === "dependente" && (
-                        <>
-                          <span aria-hidden="true" className="text-forest/30">·</span>
-                          <span className="text-forest/75">
-                            Dependente ({currentPaciente.dependenteParentesco || "Familiar"})
-                          </span>
-                        </>
-                      )}
-                    </>
-                  ) : (
-                    currentPaciente.origem && (
+                {isCorporativo ? (
+                  <>
+                    {effectiveRole !== "profissional" && currentPaciente.empresaNome && (
                       <>
                         <span aria-hidden="true" className="text-forest/30">·</span>
-                        <span className="text-forest/75 truncate">
-                          Origem:{" "}
-                          {currentPaciente.origem === "formulario_externo"
-                            ? "Link do Formulário"
-                            : currentPaciente.origem === "importacao_excel"
-                              ? "Planilha Excel"
-                              : currentPaciente.origem}
+                        <span className="font-semibold text-forest/80">
+                          {currentPaciente.empresaNome}
                         </span>
                       </>
-                    )
-                  )}
-
-                  {currentPaciente.valorSessao && (
+                    )}
+                    {currentPaciente.servicoNome && (
+                      <>
+                        <span aria-hidden="true" className="text-forest/30">·</span>
+                        <span className="text-forest/75 truncate max-w-[180px] sm:max-w-[220px]">
+                          {currentPaciente.servicoNome}
+                        </span>
+                      </>
+                    )}
+                    {currentPaciente.beneficiarioTipo === "dependente" && (
+                      <>
+                        <span aria-hidden="true" className="text-forest/30">·</span>
+                        <span className="text-forest/75">
+                          Dependente ({currentPaciente.dependenteParentesco || "Familiar"})
+                        </span>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  currentPaciente.origem && (
                     <>
                       <span aria-hidden="true" className="text-forest/30">·</span>
-                      <span className="font-bold text-emerald-800">
-                        R$ {currentPaciente.valorSessao}/sessão
+                      <span className="text-forest/75 truncate">
+                        Origem:{" "}
+                        {currentPaciente.origem === "formulario_externo"
+                          ? "Link do Formulário"
+                          : currentPaciente.origem === "importacao_excel"
+                            ? "Planilha Excel"
+                            : currentPaciente.origem}
                       </span>
                     </>
-                  )}
+                  )
+                )}
 
-                  {currentPaciente.modalidade && (
-                    <>
-                      <span aria-hidden="true" className="text-forest/30">·</span>
-                      <span className="capitalize text-forest/70">
-                        {currentPaciente.modalidade}
+                {currentPaciente.valorSessao && (
+                  <>
+                    <span aria-hidden="true" className="text-forest/30">·</span>
+                    <span className="font-bold text-emerald-800">
+                      R$ {currentPaciente.valorSessao}/sessão
+                    </span>
+                  </>
+                )}
+
+                {currentPaciente.modalidade && (
+                  <>
+                    <span aria-hidden="true" className="text-forest/30">·</span>
+                    <span className="capitalize text-forest/70">
+                      {currentPaciente.modalidade}
+                    </span>
+                  </>
+                )}
+              </>
+            );
+
+            return (
+              <>
+                <div className="flex justify-between items-start sm:items-center gap-2">
+                  <div className="flex items-start sm:items-center gap-2 sm:gap-3 min-w-0 flex-1">
+                    <div className="p-1.5 sm:p-2.5 rounded-xl shadow-xs shrink-0 flex items-center justify-center text-white bg-forest mt-0.5 sm:mt-0">
+                      {isCorporativo ? (
+                        <Building2 className="w-4 h-4 sm:w-5 sm:h-5 text-sun" />
+                      ) : (
+                        <User className="w-4 h-4 sm:w-5 sm:h-5" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-x-1.5 gap-y-0.5 sm:gap-2 min-w-0 flex-wrap">
+                        <h3
+                          className="font-serif text-sm sm:text-2xl text-forest font-bold truncate leading-tight max-w-full"
+                          title={nomeDisplay}
+                        >
+                          {nomeDisplay}
+                        </h3>
+
+                        {idadePacienteInfo ? (
+                          <span
+                            className="inline-flex items-center text-[10px] sm:text-xs font-bold px-1.5 sm:px-2.5 py-0.5 rounded-md bg-warm text-forest border border-soft tabular-nums shrink-0 leading-tight whitespace-nowrap"
+                            title={
+                              idadePacienteInfo.dataNascimentoFmt
+                                ? `Nascimento: ${idadePacienteInfo.dataNascimentoFmt}`
+                                : "Idade do paciente"
+                            }
+                          >
+                            {idadePacienteInfo.label}
+                          </span>
+                        ) : (
+                          <span
+                            className="inline-flex items-center text-[10px] sm:text-[11px] font-medium px-1.5 sm:px-2 py-0.5 rounded-md bg-warm/50 text-forest/55 border border-soft/70 shrink-0 leading-tight whitespace-nowrap"
+                            title="Data de nascimento não informada"
+                          >
+                            <span className="hidden sm:inline">Idade não informada</span>
+                            <span className="sm:hidden">Sem idade</span>
+                          </span>
+                        )}
+
+                        <div className="hidden sm:flex items-center gap-1.5 flex-wrap">
+                          {originBadgeEl}
+                          {statusBadgeEl}
+                        </div>
+                      </div>
+
+                      {/* Linha 2 Desktop: Metadados alinhados sob o nome */}
+                      <div className="hidden sm:flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-medium text-forest/70 mt-0.5 tabular-nums">
+                        {metadataItemsEl}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Ações Rápidas do Topo */}
+                  <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                    {telRaw && (
+                      <button
+                        type="button"
+                        onClick={() => openWhatsApp()}
+                        className="flex items-center justify-center gap-1 font-bold text-[10px] sm:text-xs p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl bg-[#25D366] hover:bg-[#20b858] text-white shadow-2xs transition-all shrink-0 cursor-pointer whitespace-nowrap"
+                        title="Enviar WhatsApp para o paciente"
+                      >
+                        <Phone className="w-3.5 h-3.5 text-white shrink-0" />
+                        <span className="hidden sm:inline">WhatsApp</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDesligamentoMotivo("");
+                        setDesligamentoDetalhes("");
+                        setShowDesligamentoModal(true);
+                      }}
+                      className="flex items-center gap-1 font-bold text-[10px] sm:text-xs px-2 sm:px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 transition-colors shadow-2xs whitespace-nowrap cursor-pointer"
+                      title="Iniciar fluxo de desligamento do paciente"
+                    >
+                      <UserX className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                      <span className="hidden sm:inline">Desligar</span>
+                    </button>
+
+                    {targetCollectionRef.current === "pacientes" && (
+                      <button
+                        type="button"
+                        onClick={() => setShowExcluirSegurancaModal(true)}
+                        className="flex items-center gap-1 font-bold text-[10px] sm:text-xs px-2 sm:px-3 py-1.5 rounded-xl border border-rose-300 bg-rose-600 hover:bg-rose-700 text-white transition-colors shadow-2xs whitespace-nowrap cursor-pointer"
+                        title="Excluir permanentemente este cadastro externo"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 text-white shrink-0" />
+                        <span className="hidden sm:inline">Excluir Cadastro</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={async () => {
+                        if (isEditing) {
+                          setSaving(true);
+                          const ok = await flushPendingUpdates();
+                          setSaving(false);
+                          if (ok) {
+                            showToast("Dados salvos com sucesso!", "success");
+                            setIsEditing(false);
+                          }
+                        } else {
+                          setIsEditing(true);
+                        }
+                      }}
+                      className={`flex items-center justify-center gap-1 font-bold text-[10px] sm:text-xs p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl border transition-all shadow-2xs shrink-0 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                        isEditing
+                          ? "bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700"
+                          : "bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100"
+                      }`}
+                      title={isEditing ? "Concluir e salvar edição" : "Editar campos da ficha"}
+                    >
+                      {isEditing ? <Save className="w-3.5 h-3.5 shrink-0" /> : <Edit3 className="w-3.5 h-3.5 shrink-0" />}
+                      <span className="hidden sm:inline">
+                        {saving ? "Salvando..." : isEditing ? "Salvar" : "Editar"}
                       </span>
-                    </>
-                  )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCloseModal}
+                      className="p-1 sm:p-1.5 text-forest/50 hover:text-red-500 rounded-full hover:bg-red-50 transition-colors shrink-0 cursor-pointer"
+                      title="Fechar Ficha"
+                    >
+                      <XCircle className="w-5 h-5 sm:w-6 sm:h-6" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            </div>
 
-            {/* Ações Rápidas do Topo */}
-            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-              {telRaw && (
-                <button
-                  type="button"
-                  onClick={() => openWhatsApp()}
-                  className="flex items-center justify-center gap-1 font-bold text-[10px] sm:text-xs p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl bg-[#25D366] hover:bg-[#20b858] text-white shadow-2xs transition-all shrink-0 cursor-pointer whitespace-nowrap"
-                  title="Enviar WhatsApp para o paciente"
-                >
-                  <Phone className="w-3.5 h-3.5 text-white shrink-0" />
-                  <span className="hidden sm:inline">WhatsApp</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setDesligamentoMotivo("");
-                  setDesligamentoDetalhes("");
-                  setShowDesligamentoModal(true);
-                }}
-                className="flex items-center gap-1 font-bold text-[10px] sm:text-xs px-2 sm:px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 transition-colors shadow-2xs whitespace-nowrap cursor-pointer"
-                title="Iniciar fluxo de desligamento do paciente"
-              >
-                <UserX className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                <span className="hidden sm:inline">Desligar</span>
-              </button>
-
-              {targetCollectionRef.current === "pacientes" && (
-                <button
-                  type="button"
-                  onClick={() => setShowExcluirSegurancaModal(true)}
-                  className="flex items-center gap-1 font-bold text-[10px] sm:text-xs px-2 sm:px-3 py-1.5 rounded-xl border border-rose-300 bg-rose-600 hover:bg-rose-700 text-white transition-colors shadow-2xs whitespace-nowrap cursor-pointer"
-                  title="Excluir permanentemente este cadastro externo"
-                >
-                  <Trash2 className="w-3.5 h-3.5 text-white shrink-0" />
-                  <span className="hidden sm:inline">Excluir Cadastro</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                disabled={saving}
-                onClick={async () => {
-                  if (isEditing) {
-                    setSaving(true);
-                    const ok = await flushPendingUpdates();
-                    setSaving(false);
-                    if (ok) {
-                      showToast("Dados salvos com sucesso!", "success");
-                      setIsEditing(false);
-                    }
-                  } else {
-                    setIsEditing(true);
-                  }
-                }}
-                className={`flex items-center justify-center gap-1 font-bold text-[10px] sm:text-xs p-1.5 sm:px-2.5 sm:py-1.5 rounded-xl border transition-all shadow-2xs shrink-0 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
-                  isEditing
-                    ? "bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700"
-                    : "bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100"
-                }`}
-                title={isEditing ? "Concluir e salvar edição" : "Editar campos da ficha"}
-              >
-                {isEditing ? <Save className="w-3.5 h-3.5 shrink-0" /> : <Edit3 className="w-3.5 h-3.5 shrink-0" />}
-                <span className="hidden sm:inline">
-                  {saving ? "Salvando..." : isEditing ? "Salvar" : "Editar"}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleCloseModal}
-                className="p-1 sm:p-1.5 text-forest/50 hover:text-red-500 rounded-full hover:bg-red-50 transition-colors shrink-0 cursor-pointer"
-                title="Fechar Ficha"
-              >
-                <XCircle className="w-5 h-5 sm:w-6 sm:h-6" />
-              </button>
-            </div>
-          </div>
+                {/* Linha 2 Mobile: Tags e metadados em largura total para não comprimir o nome */}
+                <div className="flex sm:hidden flex-wrap items-center gap-1.5 text-[10px] font-medium text-forest/70 tabular-nums pt-0.5">
+                  {originBadgeEl}
+                  {statusBadgeEl}
+                  {metadataItemsEl}
+                </div>
+              </>
+            );
+          })()}
         </div>
 
         {/* =========================================================================

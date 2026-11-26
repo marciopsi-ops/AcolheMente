@@ -125,6 +125,8 @@ export const FichaEmpresaProfissionalModal: React.FC<FichaEmpresaProfissionalMod
   const [servicoParaExcluir, setServicoParaExcluir] =
     useState<ServicoB2BFaturamentoItem | null>(null);
   const [modalNfB2B, setModalNfB2B] = useState<boolean>(false);
+  const [selectedNfB2BIds, setSelectedNfB2BIds] = useState<string[]>([]);
+  const [selectedDemoB2BIds, setSelectedDemoB2BIds] = useState<string[]>([]);
   const [modalDemonstrativo, setModalDemonstrativo] = useState<{
     isOpen: boolean;
     servico?: ServicoB2BFaturamentoItem;
@@ -222,6 +224,88 @@ export const FichaEmpresaProfissionalModal: React.FC<FichaEmpresaProfissionalMod
       qtdAtivos: servicosFiltrados.filter((s) => s.statusExecucao !== "cancelado").length,
     };
   }, [servicosFiltrados]);
+
+  // Apenas serviços pendentes (nunca os já marcados como "NF Emitida") aparecem no Assistente NFS-e B2B
+  const servicosPendentesNfB2B = useMemo(
+    () =>
+      servicosFiltrados.filter(
+        (s) => s.statusExecucao !== "cancelado" && s.statusNotaFiscal === "pendente"
+      ),
+    [servicosFiltrados]
+  );
+
+  // Para Demonstrativo / Recibo B2B: exclui apenas "NF Emitida" ("emitida"), mantendo pendentes e "Recibo / S/NF"
+  const servicosPendentesDemoB2B = useMemo(
+    () =>
+      servicosFiltrados.filter(
+        (s) => s.statusExecucao !== "cancelado" && s.statusNotaFiscal !== "emitida"
+      ),
+    [servicosFiltrados]
+  );
+
+  useEffect(() => {
+    const validNf = new Set(servicosPendentesNfB2B.map((s) => s.id));
+    setSelectedNfB2BIds((prev) => prev.filter((id) => validNf.has(id)));
+  }, [servicosPendentesNfB2B]);
+
+  useEffect(() => {
+    const validDemo = new Set(servicosPendentesDemoB2B.map((s) => s.id));
+    setSelectedDemoB2BIds((prev) => prev.filter((id) => validDemo.has(id)));
+  }, [servicosPendentesDemoB2B]);
+
+  const servicosSelecionadosNfB2B = useMemo(() => {
+    const ids = new Set(selectedNfB2BIds);
+    return servicosPendentesNfB2B.filter((s) => ids.has(s.id));
+  }, [servicosPendentesNfB2B, selectedNfB2BIds]);
+
+  const totalNfB2BSelecionado = useMemo(
+    () => servicosSelecionadosNfB2B.reduce((acc, s) => acc + (Number(s.valor) || 0), 0),
+    [servicosSelecionadosNfB2B]
+  );
+
+  const servicosSelecionadosDemoB2B = useMemo(() => {
+    const ids = new Set(selectedDemoB2BIds);
+    return servicosPendentesDemoB2B.filter((s) => ids.has(s.id));
+  }, [servicosPendentesDemoB2B, selectedDemoB2BIds]);
+
+  const totalDemoB2BSelecionado = useMemo(
+    () => servicosSelecionadosDemoB2B.reduce((acc, s) => acc + (Number(s.valor) || 0), 0),
+    [servicosSelecionadosDemoB2B]
+  );
+
+  const getStatusExecucaoLabel = (status?: ServicoB2BFaturamentoItem["statusExecucao"]) => {
+    switch (status) {
+      case "realizado":
+        return "Entregue / Realizado";
+      case "em_execucao":
+        return "Em Execução";
+      case "agendado":
+        return "Agendado";
+      case "cancelado":
+        return "Cancelado";
+      default:
+        return "Realizado";
+    }
+  };
+
+  const handleAbrirModalNfB2B = () => {
+    setSelectedNfB2BIds(servicosPendentesNfB2B.map((s) => s.id));
+    setModalNfB2B(true);
+  };
+
+  const handleAbrirModalDemoAssistente = () => {
+    setSelectedDemoB2BIds(servicosPendentesDemoB2B.map((s) => s.id));
+    setModalDemonstrativo({ isOpen: true, isConsolidado: true });
+  };
+
+  const handleAbrirModalDemoLinha = (srv: ServicoB2BFaturamentoItem) => {
+    if (srv.statusExecucao !== "cancelado" && srv.statusNotaFiscal !== "emitida") {
+      setSelectedDemoB2BIds([srv.id]);
+      setModalDemonstrativo({ isOpen: true, isConsolidado: true });
+      return;
+    }
+    setModalDemonstrativo({ isOpen: true, servico: srv, isConsolidado: false });
+  };
 
   const fmtMoeda = (val: number) =>
     `R$ ${Number(val || 0).toLocaleString("pt-BR", {
@@ -609,14 +693,22 @@ export const FichaEmpresaProfissionalModal: React.FC<FichaEmpresaProfissionalMod
     return msg;
   };
 
-  const gerarDiscriminacaoNfB2B = () => {
-    const itens = servicosFiltrados.filter((s) => s.statusExecucao !== "cancelado");
-    const descItens = itens
+  const gerarDiscriminacaoNfB2B = (
+    alvos: ServicoB2BFaturamentoItem[] = servicosSelecionadosNfB2B
+  ) => {
+    if (alvos.length === 0) {
+      return "Selecione ao menos um serviço pendente acima para gerar a discriminação sugerida da NFS-e.";
+    }
+
+    const totalAlvos = alvos.reduce((acc, s) => acc + (Number(s.valor) || 0), 0);
+    const descItens = alvos
       .map(
         (s) =>
-          `${s.descricaoServico} (${
+          `#${s.numeroItem} ${s.descricaoServico} (${
             s.modalidade === "presencial" ? "presencial" : "online"
-          } em ${fmtDataBr(s.data)} - ${fmtMoeda(s.valor)})`
+          } em ${fmtDataBr(s.data)}${s.horario ? ` às ${s.horario}` : ""} - ${fmtMoeda(
+            s.valor
+          )})`
       )
       .join("; ");
 
@@ -632,6 +724,7 @@ export const FichaEmpresaProfissionalModal: React.FC<FichaEmpresaProfissionalMod
       } (CNPJ: ${perfilEmpresaAtivo.cnpj || "Não informado"}). `;
     }
     txt += `Responsável Técnico: ${profNome}${profCrp ? ` (CRP: ${profCrp})` : ""}. `;
+    txt += `Valor total: ${fmtMoeda(totalAlvos)}. `;
     if (currentEmpresa.condicaoPagamentoPadrao) {
       txt += `Condição de pagamento: ${currentEmpresa.condicaoPagamentoPadrao}. `;
     }
@@ -1549,26 +1642,31 @@ ${
                 <button
                   type="button"
                   disabled={servicosFiltrados.length === 0}
-                  onClick={() =>
-                    setModalDemonstrativo({ isOpen: true, isConsolidado: true })
-                  }
+                  onClick={handleAbrirModalDemoAssistente}
                   className="px-3 py-1.5 bg-warm hover:bg-forest hover:text-white text-forest font-semibold rounded-xl border border-soft transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                  title="Assistente de recibos/demonstrativos: selecione serviços pendentes para emissão parcial ou individual"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>Demonstrativo / Recibo B2B ({servicosFiltrados.length})</span>
+                  <span>Assistente Recibo B2B</span>
+                  {servicosPendentesDemoB2B.length > 0 && (
+                    <span className="text-[10px] font-mono font-bold text-amber-800 bg-amber-100 px-1.5 rounded">
+                      {servicosPendentesDemoB2B.length} pend.
+                    </span>
+                  )}
                 </button>
 
                 <button
                   type="button"
                   disabled={servicosFiltrados.length === 0}
-                  onClick={() => setModalNfB2B(true)}
+                  onClick={handleAbrirModalNfB2B}
                   className="px-3 py-1.5 bg-warm hover:bg-blue-700 hover:text-white text-forest font-semibold rounded-xl border border-soft transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                  title="Assistente NFS-e: selecione serviços pendentes (total, parcial ou individual)"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5 text-blue-700" />
                   <span>Assistente NFS-e (Tomador PJ)</span>
-                  {metricas.nfsPendentes > 0 && (
+                  {servicosPendentesNfB2B.length > 0 && (
                     <span className="text-[10px] font-mono font-bold text-amber-800 bg-amber-100 px-1.5 rounded">
-                      {metricas.nfsPendentes} pend.
+                      {servicosPendentesNfB2B.length} pend.
                     </span>
                   )}
                 </button>
@@ -1867,15 +1965,9 @@ ${
 
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setModalDemonstrativo({
-                                    isOpen: true,
-                                    servico: srv,
-                                    isConsolidado: false,
-                                  })
-                                }
+                                onClick={() => handleAbrirModalDemoLinha(srv)}
                                 className="p-1.5 text-forest/70 hover:text-forest hover:bg-warm rounded-lg transition-colors cursor-pointer"
-                                title="Emitir recibo / demonstrativo individual deste serviço"
+                                title="Emitir recibo / demonstrativo deste serviço"
                               >
                                 <FileText className="w-3.5 h-3.5" />
                               </button>
@@ -2208,13 +2300,18 @@ ${
       {/* MODAL: ASSISTENTE NFS-E PJ TOMADOR */}
       {modalNfB2B && (
         <div className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl border border-soft shadow-2xl max-w-xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-3xl border border-soft shadow-2xl max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-soft">
               <div className="flex items-center gap-2">
                 <FileSpreadsheet className="w-5 h-5 text-blue-700" />
-                <h3 className="font-serif font-bold text-base text-forest">
-                  Espelho para Nota Fiscal de Serviços (NFS-e B2B)
-                </h3>
+                <div>
+                  <h3 className="font-serif font-bold text-base text-forest">
+                    Assistente & Espelho NFS-e (Tomador PJ)
+                  </h3>
+                  <p className="text-[11px] text-forest/60">
+                    Escolha os serviços pendentes para emissão consolidada, parcial ou individual.
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
@@ -2223,6 +2320,142 @@ ${
               >
                 <X className="w-4 h-4" />
               </button>
+            </div>
+
+            {/* SELETOR DE SERVIÇOS PENDENTES B2B PARA NFS-E */}
+            <div className="p-3.5 bg-warm/30 rounded-2xl border border-soft space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-forest/70 block">
+                    Serviços Pendentes de NF ({servicosPendentesNfB2B.length})
+                  </span>
+                  <span className="text-[11px] text-forest/60">
+                    Serviços já com "NF Emitida" são ocultados automaticamente desta relação.
+                  </span>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-white border border-soft font-bold text-[11px] text-forest tabular-nums">
+                  {servicosSelecionadosNfB2B.length === 0
+                    ? "Nenhum selecionado"
+                    : servicosSelecionadosNfB2B.length === 1
+                    ? "Emissão Individual (1 serviço)"
+                    : servicosSelecionadosNfB2B.length < servicosPendentesNfB2B.length
+                    ? `Emissão Parcial (${servicosSelecionadosNfB2B.length}/${servicosPendentesNfB2B.length})`
+                    : `Todos pendentes (${servicosSelecionadosNfB2B.length})`}
+                </span>
+              </div>
+
+              {servicosPendentesNfB2B.length === 0 ? (
+                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>
+                    Nenhum serviço com NF pendente neste período. Serviços já emitidos ou dispensados não aparecem nesta lista.
+                  </span>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedNfB2BIds(servicosPendentesNfB2B.map((s) => s.id))
+                        }
+                        className="px-2.5 py-1 bg-white hover:bg-forest hover:text-white text-forest border border-soft rounded-lg text-[11px] font-semibold transition-colors cursor-pointer"
+                      >
+                        Selecionar todos ({servicosPendentesNfB2B.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedNfB2BIds([])}
+                        className="px-2.5 py-1 bg-white hover:bg-warm text-forest/70 border border-soft rounded-lg text-[11px] font-semibold transition-colors cursor-pointer"
+                      >
+                        Limpar seleção
+                      </button>
+                    </div>
+                    <span className="font-mono font-bold text-emerald-900 tabular-nums">
+                      Selecionado: {fmtMoeda(totalNfB2BSelecionado)}
+                    </span>
+                  </div>
+
+                  <div className="max-h-52 overflow-y-auto divide-y divide-soft/70 bg-white rounded-xl border border-soft">
+                    {servicosPendentesNfB2B.map((srv) => {
+                      const checked = selectedNfB2BIds.includes(srv.id);
+                      return (
+                        <div
+                          key={srv.id}
+                          className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors ${
+                            checked ? "bg-emerald-50/50" : "hover:bg-warm/30"
+                          }`}
+                        >
+                          <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const isChecked = e.target.checked;
+                                setSelectedNfB2BIds((prev) =>
+                                  isChecked
+                                    ? Array.from(new Set([...prev, srv.id]))
+                                    : prev.filter((id) => id !== srv.id)
+                                );
+                              }}
+                              className="mt-0.5 rounded border-soft text-emerald-700 focus:ring-emerald-600 cursor-pointer shrink-0"
+                            />
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono font-bold text-forest">
+                                  #{srv.numeroItem}
+                                </span>
+                                <span className="font-semibold text-forest truncate">
+                                  {srv.descricaoServico}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-forest/65 tabular-nums">
+                                <span className="font-mono font-semibold text-forest">
+                                  {fmtDataBr(srv.data)}
+                                </span>
+                                {srv.horario && (
+                                  <span className="font-mono">às {srv.horario}</span>
+                                )}
+                                <span>·</span>
+                                <span>
+                                  {srv.modalidade === "presencial" ? "Presencial" : "Online"}
+                                </span>
+                                <span>·</span>
+                                <span>{getStatusExecucaoLabel(srv.statusExecucao)}</span>
+                                <span>·</span>
+                                <span
+                                  className={`font-bold ${
+                                    srv.statusPagamento === "pago"
+                                      ? "text-emerald-700"
+                                      : "text-amber-700"
+                                  }`}
+                                >
+                                  {srv.statusPagamento === "pago" ? "Pago" : "Pgto Pendente"}
+                                </span>
+                              </div>
+                            </div>
+                          </label>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-mono font-bold text-forest tabular-nums">
+                              {fmtMoeda(srv.valor)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedNfB2BIds([srv.id])}
+                              className="px-2 py-0.5 text-[10px] font-bold text-forest/70 hover:text-forest bg-warm/70 hover:bg-warm rounded-md border border-soft cursor-pointer"
+                              title="Selecionar somente este serviço para emissão individual"
+                            >
+                              Só este
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="space-y-3 text-xs">
@@ -2311,18 +2544,19 @@ ${
               <div className="p-3 bg-warm/35 rounded-xl border border-soft space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] font-bold uppercase text-forest/60">
-                    Discriminação Sugerida dos Serviços
+                    Discriminação Sugerida ({servicosSelecionadosNfB2B.length} selecionado(s))
                   </span>
                   <button
                     type="button"
+                    disabled={servicosSelecionadosNfB2B.length === 0}
                     onClick={() =>
                       handleCopyText(
-                        gerarDiscriminacaoNfB2B(),
+                        gerarDiscriminacaoNfB2B(servicosSelecionadosNfB2B),
                         "discrim_b2b",
                         "Discriminação da NFS-e"
                       )
                     }
-                    className="text-[11px] font-bold text-emerald-800 hover:underline flex items-center gap-1 cursor-pointer"
+                    className="text-[11px] font-bold text-emerald-800 hover:underline disabled:opacity-40 flex items-center gap-1 cursor-pointer"
                   >
                     {copiedKey === "discrim_b2b" ? (
                       <Check className="w-3 h-3 text-emerald-600" />
@@ -2333,29 +2567,30 @@ ${
                   </button>
                 </div>
                 <p className="p-2.5 bg-white rounded-lg border border-soft font-mono text-[11px] text-forest/85 leading-relaxed select-all">
-                  {gerarDiscriminacaoNfB2B()}
+                  {gerarDiscriminacaoNfB2B(servicosSelecionadosNfB2B)}
                 </p>
               </div>
 
               <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center justify-between">
                 <div>
                   <span className="text-[10px] font-bold uppercase text-emerald-950 block">
-                    Valor Total da Nota
+                    Valor Total da Nota ({servicosSelecionadosNfB2B.length} item(ns))
                   </span>
                   <span className="text-base font-extrabold text-emerald-900 font-serif tabular-nums">
-                    {fmtMoeda(metricas.totalGeral)}
+                    {fmtMoeda(totalNfB2BSelecionado)}
                   </span>
                 </div>
                 <button
                   type="button"
+                  disabled={servicosSelecionadosNfB2B.length === 0}
                   onClick={() =>
                     handleCopyText(
-                      metricas.totalGeral.toFixed(2).replace(".", ","),
+                      totalNfB2BSelecionado.toFixed(2).replace(".", ","),
                       "val_nf_b2b",
                       "Valor da nota"
                     )
                   }
-                  className="px-3 py-1.5 bg-white text-emerald-900 font-bold rounded-lg border border-emerald-300 hover:bg-emerald-100 flex items-center gap-1 cursor-pointer"
+                  className="px-3 py-1.5 bg-white text-emerald-900 font-bold rounded-lg border border-emerald-300 hover:bg-emerald-100 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
                 >
                   <Copy className="w-3 h-3" />
                   <span>Copiar Valor</span>
@@ -2363,11 +2598,38 @@ ${
               </div>
             </div>
 
-            <div className="flex items-center justify-end pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              {servicosSelecionadosNfB2B.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const idsAlvo = new Set(servicosSelecionadosNfB2B.map((s) => s.id));
+                    const novaLista = servicos.map((s) =>
+                      idsAlvo.has(s.id)
+                        ? { ...s, statusNotaFiscal: "emitida" as const }
+                        : s
+                    );
+                    await handlePatchFields({ historicoServicos: novaLista }, true);
+                    showToast(
+                      `${servicosSelecionadosNfB2B.length} serviço(s) marcado(s) como NF Emitida!`,
+                      "success"
+                    );
+                  }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    Marcar NF como Emitida ({servicosSelecionadosNfB2B.length})
+                  </span>
+                </button>
+              ) : (
+                <span />
+              )}
+
               <button
                 type="button"
                 onClick={() => setModalNfB2B(false)}
-                className="px-4 py-2 bg-forest text-white text-xs font-bold rounded-xl cursor-pointer"
+                className="px-4 py-2 bg-forest text-white text-xs font-bold rounded-xl cursor-pointer ml-auto"
               >
                 Concluído
               </button>
@@ -2379,13 +2641,20 @@ ${
       {/* MODAL: DEMONSTRATIVO / RECIBO COMERCIAL B2B */}
       {modalDemonstrativo.isOpen && (
         <div className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl border border-soft shadow-2xl max-w-xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-3xl border border-soft shadow-2xl max-w-2xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-soft">
-              <h3 className="font-serif font-bold text-base text-forest">
-                {modalDemonstrativo.isConsolidado
-                  ? "Demonstrativo / Recibo Comercial B2B"
-                  : `Recibo Comercial — Serviço #${modalDemonstrativo.servico?.numeroItem}`}
-              </h3>
+              <div>
+                <h3 className="font-serif font-bold text-base text-forest">
+                  {modalDemonstrativo.isConsolidado
+                    ? "Assistente de Demonstrativo / Recibo B2B"
+                    : `Recibo Comercial — Serviço #${modalDemonstrativo.servico?.numeroItem}`}
+                </h3>
+                {modalDemonstrativo.isConsolidado && (
+                  <p className="text-[11px] text-forest/60">
+                    Selecione os serviços pendentes para emissão consolidada, parcial ou individual.
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setModalDemonstrativo({ isOpen: false })}
@@ -2395,6 +2664,144 @@ ${
               </button>
             </div>
 
+            {/* SELETOR DE SERVIÇOS PENDENTES B2B PARA DEMONSTRATIVO / RECIBO */}
+            {modalDemonstrativo.isConsolidado && (
+              <div className="p-3.5 bg-warm/30 rounded-2xl border border-soft space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-forest/70 block">
+                      Serviços Pendentes de Emissão ({servicosPendentesDemoB2B.length})
+                    </span>
+                    <span className="text-[11px] text-forest/60">
+                      Serviços já com "NF Emitida" não aparecem nesta relação.
+                    </span>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-white border border-soft font-bold text-[11px] text-forest tabular-nums">
+                    {servicosSelecionadosDemoB2B.length === 0
+                      ? "Nenhum selecionado"
+                      : servicosSelecionadosDemoB2B.length === 1
+                      ? "Emissão Individual (1 serviço)"
+                      : servicosSelecionadosDemoB2B.length < servicosPendentesDemoB2B.length
+                      ? `Emissão Parcial (${servicosSelecionadosDemoB2B.length}/${servicosPendentesDemoB2B.length})`
+                      : `Todos pendentes (${servicosSelecionadosDemoB2B.length})`}
+                  </span>
+                </div>
+
+                {servicosPendentesDemoB2B.length === 0 ? (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>
+                      Nenhum serviço pendente neste período. Todos os lançamentos elegíveis já estão com NF emitida.
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedDemoB2BIds(servicosPendentesDemoB2B.map((s) => s.id))
+                          }
+                          className="px-2.5 py-1 bg-white hover:bg-forest hover:text-white text-forest border border-soft rounded-lg text-[11px] font-semibold transition-colors cursor-pointer"
+                        >
+                          Selecionar todos ({servicosPendentesDemoB2B.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedDemoB2BIds([])}
+                          className="px-2.5 py-1 bg-white hover:bg-warm text-forest/70 border border-soft rounded-lg text-[11px] font-semibold transition-colors cursor-pointer"
+                        >
+                          Limpar seleção
+                        </button>
+                      </div>
+                      <span className="font-mono font-bold text-emerald-900 tabular-nums">
+                        Subtotal: {fmtMoeda(totalDemoB2BSelecionado)}
+                      </span>
+                    </div>
+
+                    <div className="max-h-52 overflow-y-auto divide-y divide-soft/70 bg-white rounded-xl border border-soft">
+                      {servicosPendentesDemoB2B.map((srv) => {
+                        const checked = selectedDemoB2BIds.includes(srv.id);
+                        return (
+                          <div
+                            key={srv.id}
+                            className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors ${
+                              checked ? "bg-emerald-50/50" : "hover:bg-warm/30"
+                            }`}
+                          >
+                            <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const isChecked = e.target.checked;
+                                  setSelectedDemoB2BIds((prev) =>
+                                    isChecked
+                                      ? Array.from(new Set([...prev, srv.id]))
+                                      : prev.filter((id) => id !== srv.id)
+                                  );
+                                }}
+                                className="mt-0.5 rounded border-soft text-emerald-700 focus:ring-emerald-600 cursor-pointer shrink-0"
+                              />
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-mono font-bold text-forest">
+                                    #{srv.numeroItem}
+                                  </span>
+                                  <span className="font-semibold text-forest truncate">
+                                    {srv.descricaoServico}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-forest/65 tabular-nums">
+                                  <span className="font-mono font-semibold text-forest">
+                                    {fmtDataBr(srv.data)}
+                                  </span>
+                                  {srv.horario && (
+                                    <span className="font-mono">às {srv.horario}</span>
+                                  )}
+                                  <span>·</span>
+                                  <span>
+                                    {srv.modalidade === "presencial" ? "Presencial" : "Online"}
+                                  </span>
+                                  <span>·</span>
+                                  <span>{getStatusExecucaoLabel(srv.statusExecucao)}</span>
+                                  <span>·</span>
+                                  <span
+                                    className={`font-bold ${
+                                      srv.statusPagamento === "pago"
+                                        ? "text-emerald-700"
+                                        : "text-amber-700"
+                                    }`}
+                                  >
+                                    {srv.statusPagamento === "pago" ? "Pago" : "Pgto Pendente"}
+                                  </span>
+                                </div>
+                              </div>
+                            </label>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-mono font-bold text-forest tabular-nums">
+                                {fmtMoeda(srv.valor)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedDemoB2BIds([srv.id])}
+                                className="px-2 py-0.5 text-[10px] font-bold text-forest/70 hover:text-forest bg-warm/70 hover:bg-warm rounded-md border border-soft cursor-pointer"
+                                title="Selecionar somente este serviço para recibo individual"
+                              >
+                                Só este
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
             <div className="p-6 bg-warm/20 rounded-2xl border border-soft space-y-4 text-xs text-forest leading-relaxed">
               <div className="text-center pb-3 border-b border-soft space-y-1">
                 <h2 className="text-sm font-bold uppercase tracking-wider text-forest">
@@ -2402,7 +2809,11 @@ ${
                 </h2>
                 <p className="text-[11px] text-forest/70">
                   {modalDemonstrativo.isConsolidado
-                    ? `Competência: ${fmtMesExtenso(filtroPeriodo)}`
+                    ? servicosSelecionadosDemoB2B.length === 1
+                      ? `Serviço #${servicosSelecionadosDemoB2B[0].numeroItem} • Data da Entrega: ${fmtDataBr(
+                          servicosSelecionadosDemoB2B[0].data
+                        )}`
+                      : `Competência: ${fmtMesExtenso(filtroPeriodo)} • ${servicosSelecionadosDemoB2B.length} item(ns) selecionado(s)`
                     : `Data da Entrega: ${fmtDataBr(modalDemonstrativo.servico?.data)}`}
                 </p>
               </div>
@@ -2441,27 +2852,32 @@ ${
                   <span className="font-bold text-emerald-950">Valor Total:</span>
                   <span className="text-base font-extrabold text-emerald-900 font-serif tabular-nums">
                     {modalDemonstrativo.isConsolidado
-                      ? fmtMoeda(metricas.totalGeral)
+                      ? fmtMoeda(totalDemoB2BSelecionado)
                       : fmtMoeda(modalDemonstrativo.servico?.valor || 0)}
                   </span>
                 </div>
                 <div className="bg-white p-2.5 rounded-lg border border-emerald-100 space-y-1">
                   {modalDemonstrativo.isConsolidado ? (
-                    servicosFiltrados
-                      .filter((s) => s.statusExecucao !== "cancelado")
-                      .map((s) => (
+                    servicosSelecionadosDemoB2B.length === 0 ? (
+                      <p className="text-[11px] text-amber-800 italic">
+                        Selecione ao menos um serviço pendente acima para compor este recibo/demonstrativo.
+                      </p>
+                    ) : (
+                      servicosSelecionadosDemoB2B.map((s) => (
                         <div
                           key={s.id}
                           className="flex items-center justify-between text-[11px] tabular-nums"
                         >
                           <span>
-                            {fmtDataBr(s.data)} — {s.descricaoServico}
+                            #{s.numeroItem} · {fmtDataBr(s.data)}
+                            {s.horario ? ` ${s.horario}` : ""} — {s.descricaoServico}
                           </span>
                           <span className="font-mono font-semibold">
                             {fmtMoeda(s.valor)}
                           </span>
                         </div>
                       ))
+                    )
                   ) : (
                     <p className="text-[11px]">
                       {modalDemonstrativo.servico?.descricaoServico} (
@@ -2475,22 +2891,55 @@ ${
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setModalDemonstrativo({ isOpen: false })}
-                className="px-4 py-2 text-xs font-semibold text-forest/70 hover:text-forest cursor-pointer"
-              >
-                Fechar
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="px-4 py-2 bg-forest text-white text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Imprimir / Salvar PDF</span>
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {modalDemonstrativo.isConsolidado && servicosSelecionadosDemoB2B.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const idsAlvo = new Set(servicosSelecionadosDemoB2B.map((s) => s.id));
+                    const novaLista = servicos.map((s) =>
+                      idsAlvo.has(s.id)
+                        ? { ...s, statusNotaFiscal: "emitida" as const }
+                        : s
+                    );
+                    await handlePatchFields({ historicoServicos: novaLista }, true);
+                    showToast(
+                      `${servicosSelecionadosDemoB2B.length} serviço(s) marcado(s) como emitido(s)!`,
+                      "success"
+                    );
+                  }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    Marcar Emitido ({servicosSelecionadosDemoB2B.length})
+                  </span>
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setModalDemonstrativo({ isOpen: false })}
+                  className="px-4 py-2 text-xs font-semibold text-forest/70 hover:text-forest cursor-pointer"
+                >
+                  Fechar
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    Boolean(modalDemonstrativo.isConsolidado) &&
+                    servicosSelecionadosDemoB2B.length === 0
+                  }
+                  onClick={() => window.print()}
+                  className="px-4 py-2 bg-forest hover:bg-forest/90 disabled:opacity-50 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Imprimir / Salvar PDF</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -245,6 +245,34 @@ export const DEFAULT_NOTIFICATION_TRIGGERS: NotificationTrigger[] = [
       messageText: `Olá, Dr(a). *{nome}*! 👋\n\nConforme nosso alinhamento, completamos 7 dias desde a sua admissão no *AcolheMente*. Para manter seu perfil ativo e continuar recebendo pacientes triados, acesse o link seguro abaixo para efetuar a Taxa de Uso e Intermediação da Plataforma mensal:\n\n💳 *Link de Pagamento Seguro:*\n{link_pagamento}\n\nQualquer dúvida, fale conosco! 🌿`.trim(),
     },
   },
+  {
+    id: "aniversario_paciente",
+    nome: "Feliz Aniversário ao Paciente (Todas as Vias)",
+    descricao: "Lembrete e mensagem automática disparada no dia do aniversário para pacientes ativos nas vias Acessível, Corporativa e Carteira Externa.",
+    categoria: "paciente",
+    isCustom: false,
+    active: true,
+    timing: { type: "immediate", delayMinutes: 0 },
+    email: {
+      enabled: true,
+      subject: "Feliz Aniversário, {primeiro_nome}! 🎂 Um abraço da equipe AcolheMente",
+      bodyHtml: `
+<h3 style="font-family: 'Georgia', serif; font-size: 22px; color: #1e352f; margin-top: 0;">Feliz Aniversário, {primeiro_nome}! 🎂✨</h3>
+<p>Hoje celebramos a sua vida e o início de um novo ciclo, {nome}!</p>
+<div style="background-color: #fcfbf9; border: 1px solid #ebdcb9; border-radius: 16px; padding: 20px; margin: 24px 0;">
+  <p style="margin: 0; font-size: 14px; color: #2e443e; line-height: 1.7;">
+    Desejamos que este novo ano pessoal seja repleto de saúde física e emocional, serenidade, conquistas significativas e momentos de muito acolhimento junto às pessoas que você ama.
+  </p>
+</div>
+<p style="font-size: 14px; color: #2e443e;">Seguiremos caminhando ao seu lado no cuidado da sua saúde mental!</p>
+<p style="font-size: 13px; color: #526862;">Com carinho,<br><strong>{profissional}</strong> · {plataforma}</p>
+      `.trim(),
+    },
+    whatsapp: {
+      enabled: true,
+      messageText: `Olá, *{primeiro_nome}*! 🎂✨\n\nHoje é um dia muito especial e não poderíamos deixar de celebrar a sua vida!\n\nDesejamos um *Feliz Aniversário*, repleto de saúde emocional, leveza, conquistas e momentos felizes no seu novo ciclo.\n\nCom carinho,\n*{profissional}* · _{plataforma}_ 🌿`.trim(),
+    },
+  },
 ];
 
 const CONFIG_DOC_PATH = ["configuracoes", "templates_notificacoes"] as const;
@@ -365,6 +393,9 @@ export async function dispatchNotificationEvent(
       link_proposta: variables.link_proposta || variables.linkProposta || "",
       link_pagamento: variables.link_pagamento || variables.linkPagamento || "https://buy.stripe.com/acolhemente",
       empresa: variables.empresa || variables.nomeEmpresa || "",
+      idade: variables.idade || "",
+      data_nascimento: variables.data_nascimento || "",
+      via_acesso: variables.via_acesso || "",
       data: new Date().toLocaleDateString("pt-BR"),
       plataforma: "Projeto AcolheMente Saúde",
       ...variables,

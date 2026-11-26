@@ -348,6 +348,8 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
   });
 
   const [modalNf, setModalNf] = useState<boolean>(false);
+  const [selectedNfIds, setSelectedNfIds] = useState<string[]>([]);
+  const [selectedReciboIds, setSelectedReciboIds] = useState<string[]>([]);
   const [modalCarneLeao, setModalCarneLeao] = useState<boolean>(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -462,6 +464,87 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
       qtdTotal: sessoesFiltradas.length,
     };
   }, [sessoesFiltradas, listaPerfis, localPerfilId, perfilAtivo]);
+
+  // Apenas sessões com pendência fiscal ("pendente") e passíveis de cobrança aparecem nos assistentes de NF/Recibo.
+  // Sessões marcadas como "NF Emitida" / "Recibo Emitido" ("emitido") ou "Dispensada" nunca aparecem nesta relação.
+  const sessoesPendentesEmissao = useMemo(() => {
+    return sessoesFiltradas.filter((s) => {
+      if (isSessaoIsentaCobranca(s)) return false;
+      const statusFiscalLinha = resolveStatusFiscalSessao(s, resolverPerfilDaSessao(s));
+      return statusFiscalLinha === "pendente";
+    });
+  }, [sessoesFiltradas, listaPerfis, localPerfilId, perfilAtivo]);
+
+  useEffect(() => {
+    const validIds = new Set(sessoesPendentesEmissao.map((s) => s.id));
+    setSelectedNfIds((prev) => prev.filter((id) => validIds.has(id)));
+    setSelectedReciboIds((prev) => prev.filter((id) => validIds.has(id)));
+  }, [sessoesPendentesEmissao]);
+
+  const sessoesSelecionadasNf = useMemo(() => {
+    const setIds = new Set(selectedNfIds);
+    return sessoesPendentesEmissao.filter((s) => setIds.has(s.id));
+  }, [sessoesPendentesEmissao, selectedNfIds]);
+
+  const totalNfSelecionado = useMemo(
+    () => sessoesSelecionadasNf.reduce((acc, s) => acc + (Number(s.valor) || 0), 0),
+    [sessoesSelecionadasNf]
+  );
+
+  const sessoesSelecionadasRecibo = useMemo(() => {
+    const setIds = new Set(selectedReciboIds);
+    return sessoesPendentesEmissao.filter((s) => setIds.has(s.id));
+  }, [sessoesPendentesEmissao, selectedReciboIds]);
+
+  const totalReciboSelecionado = useMemo(
+    () => sessoesSelecionadasRecibo.reduce((acc, s) => acc + (Number(s.valor) || 0), 0),
+    [sessoesSelecionadasRecibo]
+  );
+
+  const getStatusAtendimentoLabel = (
+    status?: SessaoFaturamentoItem["statusAtendimento"]
+  ) => {
+    switch (status) {
+      case "realizada":
+        return "Realizada";
+      case "falta_cobrada":
+        return "Falta Cobrada";
+      case "agendada":
+        return "Agendada";
+      case "desmarcada_antecedencia":
+        return "Remarcada";
+      case "cancelada_sem_cobranca":
+        return "Cancelada";
+      case "falta_sem_aviso":
+        return "Falta s/ aviso";
+      default:
+        return "Realizada";
+    }
+  };
+
+  const handleAbrirModalNf = () => {
+    setSelectedNfIds(sessoesPendentesEmissao.map((s) => s.id));
+    setModalNf(true);
+  };
+
+  const handleAbrirModalReciboAssistente = () => {
+    setSelectedReciboIds(sessoesPendentesEmissao.map((s) => s.id));
+    setModalRecibo({ isOpen: true, isConsolidado: true });
+  };
+
+  const handleAbrirModalReciboLinha = (sessao: SessaoFaturamentoItem) => {
+    const statusFiscalLinha = resolveStatusFiscalSessao(
+      sessao,
+      resolverPerfilDaSessao(sessao)
+    );
+    if (!isSessaoIsentaCobranca(sessao) && statusFiscalLinha === "pendente") {
+      setSelectedReciboIds([sessao.id]);
+      setModalRecibo({ isOpen: true, isConsolidado: true });
+      return;
+    }
+    // Para sessões já emitidas ou dispensadas clicadas diretamente na tabela, abre visualização direta individual
+    setModalRecibo({ isOpen: true, sessao, isConsolidado: false });
+  };
 
   const handleAdicionarSessao = async () => {
     const hojeStr = new Date().toISOString().split("T")[0];
@@ -837,14 +920,22 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
     );
   }, [perfilResolvidoPaciente, listaPerfis]);
 
-  const gerarDiscriminacaoNf = () => {
-    const sessoesFinalizadas = sessoesFiltradas.filter(
-      (s) => s.statusAtendimento === "realizada" || s.statusAtendimento === "falta_cobrada"
-    );
-    const datas = sessoesFinalizadas.map((s) => fmtDataBr(s.data)).join(", ");
+  const gerarDiscriminacaoNf = (alvos: SessaoFaturamentoItem[] = sessoesSelecionadasNf) => {
+    if (alvos.length === 0) {
+      return "Selecione ao menos uma sessão pendente acima para gerar a discriminação dos serviços.";
+    }
+
+    const totalAlvos = alvos.reduce((acc, s) => acc + (Number(s.valor) || 0), 0);
+    const datas = alvos
+      .map((s) =>
+        s.statusAtendimento === "falta_cobrada"
+          ? `${fmtDataBr(s.data)}${s.horario ? ` (${s.horario})` : ""} - falta cobrada`
+          : `${fmtDataBr(s.data)}${s.horario ? ` (${s.horario})` : ""}`
+      )
+      .join(", ");
     const modalidades = Array.from(
       new Set(
-        sessoesFinalizadas.map((s) =>
+        alvos.map((s) =>
           s.modalidade === "online" ? "modalidade online" : "modalidade presencial"
         )
       )
@@ -854,22 +945,32 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
       ? "atendimento psicológico / psicoterapia"
       : "atendimento terapêutico / psicanalítico";
 
+    const perfilNfEfetivo =
+      alvos.length === 1
+        ? resolverPerfilDaSessao(alvos[0])
+        : perfilResolvidoPaciente.via === "PJ"
+        ? perfilResolvidoPaciente
+        : perfilPjParaNf || perfilResolvidoPaciente;
+
     let desc = `Prestação de serviços de ${tipoServico} (${modalidades || "modalidade online"}), `;
-    desc += `referente a ${sessoesFinalizadas.length} sessão(ões) nos dias: ${datas || "conforme prontuário"}. `;
+    desc +=
+      alvos.length === 1
+        ? `referente à Sessão #${alvos[0].numeroSessao} no dia ${datas || "conforme prontuário"}. `
+        : `referente a ${alvos.length} sessões nos dias: ${datas || "conforme prontuário"}. `;
     desc += `Tomador/Paciente: ${pacienteNome} (CPF: ${pacienteCpf || "Não informado"}). `;
-    if (perfilResolvidoPaciente.via === "PJ" && perfilResolvidoPaciente.razaoSocial) {
-      desc += `Prestador: ${perfilResolvidoPaciente.razaoSocial} (CNPJ: ${
-        perfilResolvidoPaciente.cnpj || "Não informado"
+    if (perfilNfEfetivo.via === "PJ" && (perfilNfEfetivo.razaoSocial || perfilNfEfetivo.nomeFantasia)) {
+      desc += `Prestador: ${perfilNfEfetivo.razaoSocial || perfilNfEfetivo.nomeFantasia} (CNPJ: ${
+        perfilNfEfetivo.cnpj || "Não informado"
       }). `;
       desc += `Profissional Responsável Técnico: ${profNome}${
         profCrp ? ` (CRP: ${profCrp})` : ""
       }. `;
     } else {
       desc += `Profissional Autônomo: ${
-        perfilResolvidoPaciente.titularNome || profNome
+        perfilNfEfetivo.titularNome || profNome
       }${profCrp ? ` (CRP: ${profCrp})` : ""}. `;
     }
-    desc += `Valor total: ${fmtMoeda(metricas.totalGeral)}.`;
+    desc += `Valor total: ${fmtMoeda(totalAlvos)}.`;
     return desc;
   };
 
@@ -878,8 +979,18 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
     if (!modalRecibo.isConsolidado && modalRecibo.sessao) {
       return resolverPerfilDaSessao(modalRecibo.sessao);
     }
+    if (modalRecibo.isConsolidado && sessoesSelecionadasRecibo.length === 1) {
+      return resolverPerfilDaSessao(sessoesSelecionadasRecibo[0]);
+    }
     return perfilResolvidoPaciente;
-  }, [modalRecibo, perfilResolvidoPaciente, listaPerfis, localPerfilId, perfilAtivo]);
+  }, [
+    modalRecibo,
+    perfilResolvidoPaciente,
+    sessoesSelecionadasRecibo,
+    listaPerfis,
+    localPerfilId,
+    perfilAtivo,
+  ]);
 
   const perfisPFLista = useMemo(
     () => listaPerfis.filter((p) => p.via === "PF"),
@@ -1212,23 +1323,33 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
           <button
             type="button"
             disabled={sessoesFiltradas.length === 0}
-            onClick={() => setModalRecibo({ isOpen: true, isConsolidado: true })}
+            onClick={handleAbrirModalReciboAssistente}
             className="px-3 py-1.5 bg-warm hover:bg-forest hover:text-white text-forest font-semibold rounded-xl border border-soft transition-all flex items-center gap-1.5 shadow-2xs disabled:opacity-50 cursor-pointer whitespace-nowrap"
-            title="Gerar recibo unificado contendo todas as sessões filtradas"
+            title="Assistente de recibos: emita recibos pendentes de forma consolidada, parcial ou individual por sessão"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Recibo Consolidado ({sessoesFiltradas.length})</span>
+            <span>Assistente de Recibo</span>
+            {sessoesPendentesEmissao.length > 0 && (
+              <span className="text-[10px] font-mono font-bold text-amber-800 bg-amber-100 px-1.5 py-0.2 rounded">
+                {sessoesPendentesEmissao.length} pend.
+              </span>
+            )}
           </button>
 
           <button
             type="button"
             disabled={sessoesFiltradas.length === 0}
-            onClick={() => setModalNf(true)}
+            onClick={handleAbrirModalNf}
             className="px-3 py-1.5 bg-warm hover:bg-emerald-700 hover:text-white text-forest font-semibold rounded-xl border border-soft transition-all flex items-center gap-1.5 shadow-2xs disabled:opacity-50 cursor-pointer whitespace-nowrap"
-            title="Assistente de emissão: dados consolidados para emissão de Nota Fiscal no portal da sua prefeitura"
+            title="Assistente de emissão: selecione sessões pendentes (individual, parcial ou total) para Nota Fiscal"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
             <span>Assistente NFS-e</span>
+            {sessoesPendentesEmissao.length > 0 && (
+              <span className="text-[10px] font-mono font-bold text-amber-800 bg-amber-100 px-1.5 py-0.2 rounded">
+                {sessoesPendentesEmissao.length} pend.
+              </span>
+            )}
           </button>
 
           <button
@@ -1618,11 +1739,9 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
 
                         <button
                           type="button"
-                          onClick={() =>
-                            setModalRecibo({ isOpen: true, sessao, isConsolidado: false })
-                          }
+                          onClick={() => handleAbrirModalReciboLinha(sessao)}
                           className="p-1 hover:bg-warm text-forest/70 hover:text-forest rounded-lg transition-colors cursor-pointer"
-                          title="Emitir recibo individual desta sessão"
+                          title="Emitir recibo desta sessão"
                         >
                           <FileText className="w-3.5 h-3.5" />
                         </button>
@@ -1725,15 +1844,22 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
 
       {modalRecibo.isOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl border border-soft shadow-2xl max-w-xl w-full p-6 space-y-5 animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-3xl border border-soft shadow-2xl max-w-2xl w-full p-6 space-y-5 animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-soft">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-emerald-700" />
-                <h3 className="font-serif font-bold text-base text-forest">
-                  {modalRecibo.isConsolidado
-                    ? "Recibo Consolidado do Período"
-                    : `Recibo de Atendimento #${modalRecibo.sessao?.numeroSessao}`}
-                </h3>
+                <div>
+                  <h3 className="font-serif font-bold text-base text-forest">
+                    {modalRecibo.isConsolidado
+                      ? "Assistente de Emissão de Recibo"
+                      : `Recibo de Atendimento #${modalRecibo.sessao?.numeroSessao}`}
+                  </h3>
+                  {modalRecibo.isConsolidado && (
+                    <p className="text-[11px] text-forest/60">
+                      Escolha as sessões pendentes para emissão consolidada, parcial ou individual.
+                    </p>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
@@ -1743,6 +1869,176 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {/* SELETOR DE SESSÕES PENDENTES (APENAS QUANDO EM MODO ASSISTENTE) */}
+            {modalRecibo.isConsolidado && (
+              <div className="p-3.5 bg-warm/30 rounded-2xl border border-soft space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-forest/70 block">
+                      Sessões Pendentes de Emissão ({sessoesPendentesEmissao.length})
+                    </span>
+                    <span className="text-[11px] text-forest/60">
+                      Sessões já com NF/Recibo emitido não aparecem nesta relação.
+                    </span>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-white border border-soft font-bold text-[11px] text-forest tabular-nums">
+                    {sessoesSelecionadasRecibo.length === 0
+                      ? "Nenhuma selecionada"
+                      : sessoesSelecionadasRecibo.length === 1
+                      ? "Emissão Individual (1 sessão)"
+                      : sessoesSelecionadasRecibo.length < sessoesPendentesEmissao.length
+                      ? `Emissão Parcial (${sessoesSelecionadasRecibo.length}/${sessoesPendentesEmissao.length})`
+                      : `Todas pendentes (${sessoesSelecionadasRecibo.length})`}
+                  </span>
+                </div>
+
+                {sessoesPendentesEmissao.length === 0 ? (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>
+                      Nenhuma sessão pendente neste período. Todas as sessões elegíveis já estão emitidas ou dispensadas.
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedReciboIds(sessoesPendentesEmissao.map((s) => s.id))
+                          }
+                          className="px-2.5 py-1 bg-white hover:bg-forest hover:text-white text-forest border border-soft rounded-lg text-[11px] font-semibold transition-colors cursor-pointer"
+                        >
+                          Selecionar todas ({sessoesPendentesEmissao.length})
+                        </button>
+                        {sessoesPendentesEmissao.some((s) => s.statusPagamento === "pago") && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedReciboIds(
+                                sessoesPendentesEmissao
+                                  .filter((s) => s.statusPagamento === "pago")
+                                  .map((s) => s.id)
+                              )
+                            }
+                            className="px-2.5 py-1 bg-white hover:bg-emerald-700 hover:text-white text-emerald-900 border border-emerald-200 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer"
+                          >
+                            Somente Pagas (
+                            {
+                              sessoesPendentesEmissao.filter(
+                                (s) => s.statusPagamento === "pago"
+                              ).length
+                            }
+                            )
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedReciboIds([])}
+                          className="px-2.5 py-1 bg-white hover:bg-warm text-forest/70 border border-soft rounded-lg text-[11px] font-semibold transition-colors cursor-pointer"
+                        >
+                          Limpar seleção
+                        </button>
+                      </div>
+                      <span className="font-mono font-bold text-emerald-900 tabular-nums">
+                        Subtotal: {fmtMoeda(totalReciboSelecionado)}
+                      </span>
+                    </div>
+
+                    <div className="max-h-52 overflow-y-auto divide-y divide-soft/70 bg-white rounded-xl border border-soft">
+                      {sessoesPendentesEmissao.map((s) => {
+                        const checked = selectedReciboIds.includes(s.id);
+                        const perfilItem = resolverPerfilDaSessao(s);
+                        return (
+                          <div
+                            key={s.id}
+                            className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors ${
+                              checked ? "bg-emerald-50/50" : "hover:bg-warm/30"
+                            }`}
+                          >
+                            <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const isChecked = e.target.checked;
+                                  setSelectedReciboIds((prev) =>
+                                    isChecked
+                                      ? Array.from(new Set([...prev, s.id]))
+                                      : prev.filter((id) => id !== s.id)
+                                  );
+                                }}
+                                className="mt-0.5 rounded border-soft text-emerald-700 focus:ring-emerald-600 cursor-pointer shrink-0"
+                              />
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-mono font-bold text-forest">
+                                    #{s.numeroSessao}
+                                  </span>
+                                  <span className="font-mono font-semibold text-forest tabular-nums">
+                                    {fmtDataBr(s.data)}
+                                  </span>
+                                  {s.horario && (
+                                    <span className="font-mono text-forest/65 tabular-nums">
+                                      às {s.horario}
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
+                                      s.modalidade === "presencial"
+                                        ? "bg-purple-50 text-purple-900"
+                                        : "bg-sky-50 text-sky-900"
+                                    }`}
+                                  >
+                                    {s.modalidade === "presencial" ? "Presencial" : "Online"}
+                                  </span>
+                                  <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-warm text-forest/80">
+                                    {getStatusAtendimentoLabel(s.statusAtendimento)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-forest/65">
+                                  <span
+                                    className={`font-bold ${
+                                      s.statusPagamento === "pago"
+                                        ? "text-emerald-700"
+                                        : "text-amber-700"
+                                    }`}
+                                  >
+                                    {s.statusPagamento === "pago" ? "Pago" : "Pgto Pendente"}
+                                  </span>
+                                  <span>·</span>
+                                  <span>{s.formaPagamento || "Pix"}</span>
+                                  <span>·</span>
+                                  <span>
+                                    [{perfilItem.via}] {formatPerfilCurtoLabel(perfilItem)}
+                                  </span>
+                                </div>
+                              </div>
+                            </label>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-mono font-bold text-forest tabular-nums">
+                                {fmtMoeda(s.valor)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedReciboIds([s.id])}
+                                className="px-2 py-0.5 text-[10px] font-bold text-forest/70 hover:text-forest bg-warm/70 hover:bg-warm rounded-md border border-soft cursor-pointer"
+                                title="Selecionar somente esta sessão para emissão individual"
+                              >
+                                Só esta
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
 
             <div
               id="recibo-imprimir"
@@ -1756,7 +2052,15 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
                 </h2>
                 <p className="text-[11px] text-forest/70">
                   {modalRecibo.isConsolidado
-                    ? `Competência: ${fmtMesExtenso(filtroPeriodo)}`
+                    ? sessoesSelecionadasRecibo.length === 1
+                      ? `Sessão #${sessoesSelecionadasRecibo[0].numeroSessao} • ${fmtDataBr(
+                          sessoesSelecionadasRecibo[0].data
+                        )}${
+                          sessoesSelecionadasRecibo[0].horario
+                            ? ` às ${sessoesSelecionadasRecibo[0].horario}`
+                            : ""
+                        }`
+                      : `Competência: ${fmtMesExtenso(filtroPeriodo)} • ${sessoesSelecionadasRecibo.length} sessão(ões) selecionada(s)`
                     : `Sessão #${modalRecibo.sessao?.numeroSessao}`}
                 </p>
               </div>
@@ -1814,41 +2118,78 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
 
               <div className="p-3.5 bg-emerald-50/70 rounded-xl border border-emerald-200/80 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-emerald-950">Valor Total Pago:</span>
+                  <span className="font-semibold text-emerald-950">Valor Total Discriminado:</span>
                   <span className="text-base font-extrabold text-emerald-900 font-mono tabular-nums">
                     {modalRecibo.isConsolidado
-                      ? fmtMoeda(
-                          metricas.totalPago > 0
-                            ? metricas.totalPago
-                            : metricas.totalGeral
-                        )
+                      ? fmtMoeda(totalReciboSelecionado)
                       : fmtMoeda(modalRecibo.sessao?.valor || 0)}
                   </span>
                 </div>
                 <p className="text-[11px] text-forest/80">
                   Recebi do(a) paciente acima qualificado(a) a quantia supra discriminada, referente a:
                 </p>
-                <p className="font-medium text-forest text-xs italic bg-white p-2.5 rounded-lg border border-emerald-100">
-                  {modalRecibo.isConsolidado
-                    ? `Prestação de serviços de ${
-                        isPsicologo
+                {modalRecibo.isConsolidado ? (
+                  sessoesSelecionadasRecibo.length === 0 ? (
+                    <p className="font-medium text-amber-800 text-xs italic bg-white p-2.5 rounded-lg border border-amber-200">
+                      Selecione ao menos uma sessão pendente acima para compor este recibo.
+                    </p>
+                  ) : sessoesSelecionadasRecibo.length === 1 ? (
+                    <p className="font-medium text-forest text-xs italic bg-white p-2.5 rounded-lg border border-emerald-100">
+                      1 sessão (#{sessoesSelecionadasRecibo[0].numeroSessao}) de{" "}
+                      {isPsicologo
+                        ? "atendimento psicológico / psicoterapia"
+                        : "atendimento terapêutico"}
+                      , realizada na modalidade{" "}
+                      {sessoesSelecionadasRecibo[0].modalidade === "presencial"
+                        ? "presencial"
+                        : "online"}{" "}
+                      na data de {fmtDataBr(sessoesSelecionadasRecibo[0].data)}
+                      {sessoesSelecionadasRecibo[0].horario
+                        ? ` às ${sessoesSelecionadasRecibo[0].horario}`
+                        : ""}
+                      .
+                    </p>
+                  ) : (
+                    <div className="bg-white p-2.5 rounded-lg border border-emerald-100 space-y-1.5">
+                      <p className="font-medium text-forest text-xs italic">
+                        Prestação de serviços de{" "}
+                        {isPsicologo
                           ? "atendimento psicológico / psicoterapia"
-                          : "atendimento terapêutico"
-                      }, compreendendo ${
-                        sessoesFiltradas.length
-                      } sessão(ões) realizada(s) na modalidade online/presencial na competência de ${fmtMesExtenso(
-                        filtroPeriodo
-                      )}.`
-                    : `1 sessão de ${
-                        isPsicologo
-                          ? "atendimento psicológico / psicoterapia"
-                          : "atendimento terapêutico"
-                      }, realizada na modalidade ${
-                        modalRecibo.sessao?.modalidade === "presencial"
-                          ? "presencial"
-                          : "online"
-                      } na data de ${fmtDataBr(modalRecibo.sessao?.data || "")}.`}
-                </p>
+                          : "atendimento terapêutico"}
+                        , compreendendo {sessoesSelecionadasRecibo.length} sessão(ões) abaixo discriminadas:
+                      </p>
+                      <div className="divide-y divide-soft/50 pt-1">
+                        {sessoesSelecionadasRecibo.map((s) => (
+                          <div
+                            key={s.id}
+                            className="flex items-center justify-between text-[11px] py-1 tabular-nums"
+                          >
+                            <span>
+                              Sessão #{s.numeroSessao} · {fmtDataBr(s.data)}
+                              {s.horario ? ` ${s.horario}` : ""} ·{" "}
+                              {s.modalidade === "presencial" ? "Presencial" : "Online"}
+                            </span>
+                            <span className="font-mono font-semibold text-forest">
+                              {fmtMoeda(s.valor)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                ) : (
+                  <p className="font-medium text-forest text-xs italic bg-white p-2.5 rounded-lg border border-emerald-100">
+                    1 sessão de{" "}
+                    {isPsicologo
+                      ? "atendimento psicológico / psicoterapia"
+                      : "atendimento terapêutico"}
+                    , realizada na modalidade{" "}
+                    {modalRecibo.sessao?.modalidade === "presencial"
+                      ? "presencial"
+                      : "online"}{" "}
+                    na data de {fmtDataBr(modalRecibo.sessao?.data || "")}.
+                  </p>
+                )}
               </div>
 
               <div className="pt-4 flex flex-col items-center justify-center text-center space-y-1 border-t border-soft/80">
@@ -1886,11 +2227,12 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
               {(() => {
                 const alvos = modalRecibo.isConsolidado
-                  ? sessoesFiltradas.filter((s) => !isSessaoIsentaCobranca(s))
+                  ? sessoesSelecionadasRecibo
                   : modalRecibo.sessao
                   ? [modalRecibo.sessao]
                   : [];
                 const todosEmitidos =
+                  !modalRecibo.isConsolidado &&
                   alvos.length > 0 &&
                   alvos.every(
                     (s) =>
@@ -1931,7 +2273,7 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
                       await onSaveSessoes(atualizadas);
                       showToast(
                         nextStatus === "emitido"
-                          ? "Recibo marcado como Emitido!"
+                          ? `${alvos.length} sessão(ões) marcada(s) como Emitida(s)!`
                           : "Status do recibo retornado para Pendente.",
                         "success"
                       );
@@ -1944,7 +2286,9 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>
-                      {todosEmitidos ? "Recibo Emitido" : "Marcar Recibo Emitido"}
+                      {todosEmitidos
+                        ? "Recibo Emitido (Desfazer)"
+                        : `Marcar Recibo Emitido (${alvos.length})`}
                     </span>
                   </button>
                 ) : (
@@ -1962,8 +2306,12 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
                 </button>
                 <button
                   type="button"
+                  disabled={
+                    Boolean(modalRecibo.isConsolidado) &&
+                    sessoesSelecionadasRecibo.length === 0
+                  }
                   onClick={() => window.print()}
-                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-2xs cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   <span>Imprimir / Salvar PDF</span>
@@ -1979,13 +2327,18 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
       {/* ========================================================================================= */}
       {modalNf && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl border border-soft shadow-2xl max-w-lg w-full p-6 space-y-4 animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-3xl border border-soft shadow-2xl max-w-2xl w-full p-6 space-y-4 animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-soft">
               <div className="flex items-center gap-2">
                 <FileSpreadsheet className="w-5 h-5 text-emerald-700" />
-                <h3 className="font-serif font-bold text-base text-forest">
-                  Assistente & Espelho para Emissão de Nota Fiscal (NFS-e)
-                </h3>
+                <div>
+                  <h3 className="font-serif font-bold text-base text-forest">
+                    Assistente & Espelho para Emissão de Nota Fiscal (NFS-e)
+                  </h3>
+                  <p className="text-[11px] text-forest/60">
+                    Selecione as sessões pendentes para emissão total, parcial ou individual.
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
@@ -1996,9 +2349,173 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
               </button>
             </div>
 
-            <p className="text-xs text-forest/70">
-              Copie os campos formatados abaixo e cole diretamente no emissor de Nota Fiscal da sua Prefeitura ou sistema contábil:
-            </p>
+            {/* SELETOR DE SESSÕES PENDENTES PARA NFS-E */}
+            <div className="p-3.5 bg-warm/30 rounded-2xl border border-soft space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-forest/70 block">
+                    Sessões Pendentes de NF ({sessoesPendentesEmissao.length})
+                  </span>
+                  <span className="text-[11px] text-forest/60">
+                    Sessões já marcadas como "NF Emitida" ficam ocultas automaticamente.
+                  </span>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-white border border-soft font-bold text-[11px] text-forest tabular-nums">
+                  {sessoesSelecionadasNf.length === 0
+                    ? "Nenhuma selecionada"
+                    : sessoesSelecionadasNf.length === 1
+                    ? "Emissão Individual (1 sessão)"
+                    : sessoesSelecionadasNf.length < sessoesPendentesEmissao.length
+                    ? `Emissão Parcial (${sessoesSelecionadasNf.length}/${sessoesPendentesEmissao.length})`
+                    : `Todas pendentes (${sessoesSelecionadasNf.length})`}
+                </span>
+              </div>
+
+              {sessoesPendentesEmissao.length === 0 ? (
+                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>
+                    Nenhuma sessão pendente para emissão de NFS-e neste período. Todas as sessões já estão com NF emitida ou dispensada.
+                  </span>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedNfIds(sessoesPendentesEmissao.map((s) => s.id))
+                        }
+                        className="px-2.5 py-1 bg-white hover:bg-forest hover:text-white text-forest border border-soft rounded-lg text-[11px] font-semibold transition-colors cursor-pointer"
+                      >
+                        Selecionar todas ({sessoesPendentesEmissao.length})
+                      </button>
+                      {sessoesPendentesEmissao.some((s) => s.statusPagamento === "pago") && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedNfIds(
+                              sessoesPendentesEmissao
+                                .filter((s) => s.statusPagamento === "pago")
+                                .map((s) => s.id)
+                            )
+                          }
+                          className="px-2.5 py-1 bg-white hover:bg-emerald-700 hover:text-white text-emerald-900 border border-emerald-200 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer"
+                        >
+                          Somente Pagas (
+                          {
+                            sessoesPendentesEmissao.filter(
+                              (s) => s.statusPagamento === "pago"
+                            ).length
+                          }
+                          )
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedNfIds([])}
+                        className="px-2.5 py-1 bg-white hover:bg-warm text-forest/70 border border-soft rounded-lg text-[11px] font-semibold transition-colors cursor-pointer"
+                      >
+                        Limpar seleção
+                      </button>
+                    </div>
+                    <span className="font-mono font-bold text-emerald-900 tabular-nums">
+                      Selecionado: {fmtMoeda(totalNfSelecionado)}
+                    </span>
+                  </div>
+
+                  <div className="max-h-52 overflow-y-auto divide-y divide-soft/70 bg-white rounded-xl border border-soft">
+                    {sessoesPendentesEmissao.map((s) => {
+                      const checked = selectedNfIds.includes(s.id);
+                      const perfilItem = resolverPerfilDaSessao(s);
+                      return (
+                        <div
+                          key={s.id}
+                          className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors ${
+                            checked ? "bg-emerald-50/50" : "hover:bg-warm/30"
+                          }`}
+                        >
+                          <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const isChecked = e.target.checked;
+                                setSelectedNfIds((prev) =>
+                                  isChecked
+                                    ? Array.from(new Set([...prev, s.id]))
+                                    : prev.filter((id) => id !== s.id)
+                                );
+                              }}
+                              className="mt-0.5 rounded border-soft text-emerald-700 focus:ring-emerald-600 cursor-pointer shrink-0"
+                            />
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono font-bold text-forest">
+                                  #{s.numeroSessao}
+                                </span>
+                                <span className="font-mono font-semibold text-forest tabular-nums">
+                                  {fmtDataBr(s.data)}
+                                </span>
+                                {s.horario && (
+                                  <span className="font-mono text-forest/65 tabular-nums">
+                                    às {s.horario}
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
+                                    s.modalidade === "presencial"
+                                      ? "bg-purple-50 text-purple-900"
+                                      : "bg-sky-50 text-sky-900"
+                                  }`}
+                                >
+                                  {s.modalidade === "presencial" ? "Presencial" : "Online"}
+                                </span>
+                                <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-warm text-forest/80">
+                                  {getStatusAtendimentoLabel(s.statusAtendimento)}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-forest/65">
+                                <span
+                                  className={`font-bold ${
+                                    s.statusPagamento === "pago"
+                                      ? "text-emerald-700"
+                                      : "text-amber-700"
+                                  }`}
+                                >
+                                  {s.statusPagamento === "pago" ? "Pago" : "Pgto Pendente"}
+                                </span>
+                                <span>·</span>
+                                <span>{s.formaPagamento || "Pix"}</span>
+                                <span>·</span>
+                                <span>
+                                  [{perfilItem.via}] {formatPerfilCurtoLabel(perfilItem)}
+                                </span>
+                              </div>
+                            </div>
+                          </label>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-mono font-bold text-forest tabular-nums">
+                              {fmtMoeda(s.valor)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedNfIds([s.id])}
+                              className="px-2 py-0.5 text-[10px] font-bold text-forest/70 hover:text-forest bg-warm/70 hover:bg-warm rounded-md border border-soft cursor-pointer"
+                              title="Selecionar somente esta sessão para NFS-e individual"
+                            >
+                              Só esta
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
 
             {perfilResolvidoPaciente.via === "PF" && (
               <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
@@ -2144,14 +2661,19 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
               <div className="p-3 bg-warm/30 rounded-xl border border-soft space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] font-bold uppercase text-forest/50">
-                    Discriminação dos Serviços
+                    Discriminação dos Serviços ({sessoesSelecionadasNf.length} selecionada(s))
                   </span>
                   <button
                     type="button"
+                    disabled={sessoesSelecionadasNf.length === 0}
                     onClick={() =>
-                      handleCopyText(gerarDiscriminacaoNf(), "discrim", "Discriminação")
+                      handleCopyText(
+                        gerarDiscriminacaoNf(sessoesSelecionadasNf),
+                        "discrim",
+                        "Discriminação"
+                      )
                     }
-                    className="text-[10px] font-bold text-emerald-800 hover:underline flex items-center gap-1 cursor-pointer"
+                    className="text-[10px] font-bold text-emerald-800 hover:underline disabled:opacity-40 flex items-center gap-1 cursor-pointer"
                   >
                     {copiedKey === "discrim" ? (
                       <Check className="w-3 h-3 text-emerald-600" />
@@ -2162,29 +2684,30 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
                   </button>
                 </div>
                 <p className="p-2.5 bg-white rounded-lg border border-soft text-[11px] text-forest/80 font-mono leading-relaxed select-all">
-                  {gerarDiscriminacaoNf()}
+                  {gerarDiscriminacaoNf(sessoesSelecionadasNf)}
                 </p>
               </div>
 
               <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center justify-between">
                 <div>
                   <span className="text-[10px] font-bold uppercase text-emerald-950 block">
-                    Valor Total da NFS-e
+                    Valor Total da NFS-e ({sessoesSelecionadasNf.length} sessão(ões))
                   </span>
                   <span className="text-base font-extrabold text-emerald-900 font-mono tabular-nums">
-                    {fmtMoeda(metricas.totalGeral)}
+                    {fmtMoeda(totalNfSelecionado)}
                   </span>
                 </div>
                 <button
                   type="button"
+                  disabled={sessoesSelecionadasNf.length === 0}
                   onClick={() =>
                     handleCopyText(
-                      metricas.totalGeral.toFixed(2).replace(".", ","),
+                      totalNfSelecionado.toFixed(2).replace(".", ","),
                       "valor",
                       "Valor total"
                     )
                   }
-                  className="px-3 py-1.5 bg-white text-emerald-900 font-bold rounded-lg border border-emerald-300 hover:bg-emerald-100 flex items-center gap-1 cursor-pointer"
+                  className="px-3 py-1.5 bg-white text-emerald-900 font-bold rounded-lg border border-emerald-300 hover:bg-emerald-100 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
                 >
                   {copiedKey === "valor" ? (
                     <Check className="w-3 h-3 text-emerald-600" />
@@ -2197,59 +2720,37 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-              {(() => {
-                const alvosNf = sessoesFiltradas.filter(
-                  (s) => !isSessaoIsentaCobranca(s)
-                );
-                const todasNfsEmitidas =
-                  alvosNf.length > 0 &&
-                  alvosNf.every(
-                    (s) =>
-                      resolveStatusFiscalSessao(s, resolverPerfilDaSessao(s)) === "emitido"
-                  );
-
-                return alvosNf.length > 0 ? (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const idsAlvo = new Set(alvosNf.map((a) => a.id));
-                      const hojeIso = new Date().toISOString().split("T")[0];
-                      const nextStatus: "emitido" | "pendente" = todasNfsEmitidas
-                        ? "pendente"
-                        : "emitido";
-                      const atualizadas = itensSessoes.map((s) => {
-                        if (!idsAlvo.has(s.id)) return sanitizeSessao(s);
-                        return sanitizeSessao({
-                          ...s,
-                          statusFiscal: nextStatus,
-                          dataEmissaoFiscal:
-                            nextStatus === "emitido" ? hojeIso : undefined,
-                        });
+              {sessoesSelecionadasNf.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const idsAlvo = new Set(sessoesSelecionadasNf.map((a) => a.id));
+                    const hojeIso = new Date().toISOString().split("T")[0];
+                    const atualizadas = itensSessoes.map((s) => {
+                      if (!idsAlvo.has(s.id)) return sanitizeSessao(s);
+                      return sanitizeSessao({
+                        ...s,
+                        statusFiscal: "emitido",
+                        dataEmissaoFiscal: hojeIso,
                       });
-                      setItensSessoes(atualizadas);
-                      await onSaveSessoes(atualizadas);
-                      showToast(
-                        nextStatus === "emitido"
-                          ? "NFS-e marcada como Emitida para as sessões do período!"
-                          : "Status da NFS-e retornado para Pendente.",
-                        "success"
-                      );
-                    }}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                      todasNfsEmitidas
-                        ? "bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100"
-                        : "bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100"
-                    }`}
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>
-                      {todasNfsEmitidas ? "NF Emitida" : "Marcar NF como Emitida"}
-                    </span>
-                  </button>
-                ) : (
-                  <span />
-                );
-              })()}
+                    });
+                    setItensSessoes(atualizadas);
+                    await onSaveSessoes(atualizadas);
+                    showToast(
+                      `${sessoesSelecionadasNf.length} sessão(ões) marcada(s) como NF Emitida!`,
+                      "success"
+                    );
+                  }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    Marcar NF como Emitida ({sessoesSelecionadasNf.length})
+                  </span>
+                </button>
+              ) : (
+                <span />
+              )}
 
               <button
                 type="button"
