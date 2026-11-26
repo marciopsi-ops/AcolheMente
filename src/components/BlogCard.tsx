@@ -36,11 +36,11 @@ export function BlogCard({ artigo, onRead, onSelectTag, shareUrlOverride, whiteL
         onClick={() => onRead(artigo)}
         className="w-full relative min-h-[420px] rounded-[28px] overflow-hidden shadow-xl shadow-forest/20 flex flex-col justify-between cursor-pointer transition-all duration-500 hover:-translate-y-2 hover:shadow-2xl hover:shadow-forest/30 h-full bg-[#0d2218]"
       >
-        {/* Foto de Fundo Fixa Otimizada com Lazy Loading e Blur Placeholder */}
+        {/* Foto de Fundo Fixa Otimizada com Opacidade Suave de 40% */}
         <BlurImageBackground
           src={capaImage}
           alt={artigo.titulo}
-          targetOpacity="opacity-85"
+          targetOpacity="opacity-40"
         />
 
         {/* Top Media / Tag banner */}
@@ -101,32 +101,34 @@ export function BlogCard({ artigo, onRead, onSelectTag, shareUrlOverride, whiteL
         </div>
 
         {/* Author & Actions Footer */}
-        <div className="p-6 pt-4 border-t border-white/15 group-hover:border-sun/40 flex items-center justify-between gap-3 mt-2 bg-black/40 backdrop-blur-md relative z-10 transition-colors duration-300">
-          {/* Author Details */}
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-full bg-forest text-sun flex items-center justify-center font-bold text-xs shrink-0 overflow-hidden border border-white/20 shadow-xs">
+        <div className="p-4 sm:p-6 pt-3 sm:pt-4 border-t border-white/15 group-hover:border-sun/40 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mt-2 bg-black/40 backdrop-blur-md relative z-10 transition-colors duration-300">
+          {/* Author Details - Full Name, Title & Photo / Initials Badge */}
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-forest text-sun flex items-center justify-center font-bold text-xs shrink-0 overflow-hidden border-2 border-sun/50 shadow-sm">
               {artigo.autorFoto ? (
                 <img src={artigo.autorFoto} alt={artigo.autorNome} className="w-full h-full object-cover" />
               ) : (
-                <User className="w-4 h-4 text-white" />
+                <span className="font-serif font-bold text-sun text-xs tracking-wider">
+                  {(artigo.autorNome || "Autor").split(" ").map(n => n[0]).join("").slice(0, 2).toUpperCase()}
+                </span>
               )}
             </div>
-            <div className="min-w-0">
-              <span className="block text-xs font-bold text-white truncate group-hover:text-amber-200 transition-colors">
-                {artigo.autorNome}
+            <div className="min-w-0 flex-1">
+              <span className="block text-xs font-bold text-white group-hover:text-amber-200 transition-colors leading-tight">
+                {artigo.autorNome || "Profissional Parceiro"}
               </span>
-              <span className="block text-[11px] text-white/70 truncate">
-                {artigo.autorProfissao || (whiteLabelMode ? "Profissional Especializado" : "Profissional Parceiro")}
+              <span className="block text-[11px] text-white/75 leading-tight mt-0.5">
+                {artigo.autorProfissao || (whiteLabelMode ? "Profissional Especializado" : "Psicólogo(a) Clínico(a)")}
               </span>
             </div>
           </div>
 
           {/* Action Link / Visit Button */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-white/10">
             <button
               type="button"
               onClick={handleCopyLink}
-              className="p-2 text-white/60 hover:text-white hover:bg-white/10 rounded-full transition-colors relative cursor-pointer"
+              className="p-2 text-white/70 hover:text-white hover:bg-white/10 rounded-full transition-colors relative cursor-pointer"
               title="Copiar link do artigo"
             >
               {copied ? <Check className="w-4 h-4 text-sun" /> : <Share2 className="w-4 h-4" />}
