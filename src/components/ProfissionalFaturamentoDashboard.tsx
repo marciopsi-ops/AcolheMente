@@ -52,6 +52,7 @@ import {
   resolvePerfilFaturamentoAtivo,
   shouldDeclararIrForItem,
   formatPerfilCurtoLabel,
+  getOfertaDocumentoFechamento,
 } from "../types/faturamento";
 import {
   ExpenseItem,
@@ -1001,6 +1002,7 @@ export function ProfissionalFaturamentoDashboard({
       totalFaturado,
       totalPago,
       totalPendente,
+      cobraveis,
     };
   };
 
@@ -1104,6 +1106,7 @@ export function ProfissionalFaturamentoDashboard({
             totalFaturado: item.totalFaturado,
             totalPago: item.totalPago,
             totalPendente: item.totalPendente,
+            cobraveis: item.sessoesValidas || [],
           }
         : calcularResumoCompetenciaItem(item, compAlvo);
 
@@ -1150,13 +1153,31 @@ export function ProfissionalFaturamentoDashboard({
       msg += `*Chave Pix para Pagamento (${formatPerfilCurtoLabel(pAtivo)}):*\n${pixFinal}\n\n`;
     }
 
-    msg += isEmpresa
-      ? `Fico à disposição para envio da NFS-e / recibo correspondente.\nAtenciosamente,\n*${
-          profissionalNome || "Profissional Responsável"
-        }*`
-      : `Caso necessite de recibo para reembolso ou declaração, estou à disposição!\nAtenciosamente,\n*${
-          profissionalNome || "Seu Profissional"
-        }*`;
+    const ofertaDoc = getOfertaDocumentoFechamento({
+      perfis: listaPerfis,
+      perfilPadraoFicha: pAtivo,
+      itensCobraveis: resumoComp.cobraveis || [],
+      fallbackVia: pAtivo?.via || item.perfilFaturamento,
+    });
+
+    let ofertaTxt = "";
+    if (ofertaDoc === "nf_recibo") {
+      ofertaTxt = isEmpresa
+        ? `Fico à disposição para envio da NFS-e / recibo correspondente.\n`
+        : `Caso necessite de Nota Fiscal (NFS-e) ou recibo correspondente, estou à disposição!\n`;
+    } else if (ofertaDoc === "nf") {
+      ofertaTxt = isEmpresa
+        ? `Fico à disposição para envio da Nota Fiscal (NFS-e) correspondente.\n`
+        : `Caso necessite da Nota Fiscal (NFS-e) correspondente, estou à disposição!\n`;
+    } else if (ofertaDoc === "recibo") {
+      ofertaTxt = isEmpresa
+        ? `Fico à disposição para envio do recibo correspondente.\n`
+        : `Caso necessite de recibo para reembolso ou declaração, estou à disposição!\n`;
+    }
+
+    msg += `${ofertaTxt}Atenciosamente,\n*${
+      profissionalNome || (isEmpresa ? "Profissional Responsável" : "Seu Profissional")
+    }*`;
 
     const url = telClean
       ? `https://wa.me/55${telClean}?text=${encodeURIComponent(msg)}`

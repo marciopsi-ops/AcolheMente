@@ -1535,8 +1535,18 @@ export function PortalEmpresaView({
         : 18.0;
     const diaVencimento = fc.diaVencimento || empresaAtiva?.diaVencimento || 10;
     const modeloCobranca = fc.modeloCobranca || empresaAtiva?.modeloCobranca || "por_vida";
-    const chavePix = fc.chavePix || empresaAtiva?.chavePix || "financeiro@acolhemente.com.br";
-    const favorecidoPix = fc.favorecidoPix || empresaAtiva?.favorecidoPix || "Rede AcolheMente Saúde e Bem-Estar";
+    const rawChavePix = fc.chavePix || empresaAtiva?.chavePix || "";
+    const chavePix =
+      !rawChavePix || rawChavePix.replace(/\D/g, "") === "45892120000134"
+        ? "51.363.220/0001-10"
+        : rawChavePix;
+    const rawFavorecido = fc.favorecidoPix || empresaAtiva?.favorecidoPix || "";
+    const favorecidoPix =
+      !rawFavorecido ||
+      rawFavorecido === "Rede AcolheMente Saúde e Bem-Estar" ||
+      rawFavorecido === "Rede AcolheMente Saúde Mental"
+        ? "Elo Psicologia e Treinamento LTDA (Rede AcolheMente)"
+        : rawFavorecido;
     const franquiaMinimaVidas = fc.franquiaMinimaVidas || empresaAtiva?.franquiaMinimaVidas || 0;
     const valorFixoMensal = fc.valorFixoMensal || fc.valorMensal || empresaAtiva?.valorFixoMensal || empresaAtiva?.valorMensal || 0;
 
@@ -1730,10 +1740,18 @@ export function PortalEmpresaView({
         fechadoPor: "Portal do RH / Admin",
       };
 
-      // Se já existia um histórico para esta competência, substitui/atualiza
+      // Se já existia um histórico para esta competência, substitui/atualiza e ordena cronologicamente
       const historicoAtual = faturamentoConfig.historicoFaturas || [];
-      const filtrado = historicoAtual.filter((f) => f.competencia !== faturaSnapshot.competencia);
-      const novoHistorico = [faturaSnapshot, ...filtrado];
+      const filtrado = historicoAtual.filter(
+        (f) =>
+          !(
+            (f.mes === faturaSnapshot.mes && f.ano === faturaSnapshot.ano) ||
+            f.competencia === faturaSnapshot.competencia
+          )
+      );
+      const novoHistorico = [faturaSnapshot, ...filtrado].sort(
+        (a, b) => (b.ano || 0) - (a.ano || 0) || (b.mes || 0) - (a.mes || 0)
+      );
 
       const docRef = doc(db, "empresa_leads", empresaAtivaId);
       await updateDoc(docRef, {
@@ -2422,9 +2440,14 @@ export function PortalEmpresaView({
                     onChange={(e) => setAnoSelecionado(Number(e.target.value))}
                     className="bg-transparent text-forest font-bold text-xs outline-none cursor-pointer"
                   >
-                    <option value={2025}>2025</option>
-                    <option value={2026}>2026</option>
-                    <option value={2027}>2027</option>
+                    {Array.from(
+                      { length: Math.max(5, new Date().getFullYear() - 2023 + 2) },
+                      (_, idx) => 2023 + idx
+                    ).map((anoOp) => (
+                      <option key={anoOp} value={anoOp}>
+                        {anoOp}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -3936,7 +3959,7 @@ export function PortalEmpresaView({
                     className="bg-transparent text-forest font-extrabold text-xs outline-none cursor-pointer"
                   >
                     <option value="atual">
-                      ✨ {faturamentoAtualCalculado.competencia} (Mês Atual - Ao Vivo)
+                      ✨ {faturamentoAtualCalculado.competencia} (Em Aberto - Ao Vivo)
                     </option>
                     {(faturamentoConfig.historicoFaturas || []).map((fat) => (
                       <option key={fat.id} value={fat.id}>
@@ -3977,19 +4000,55 @@ export function PortalEmpresaView({
                 <div className="flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping"></span>
                   <p>
-                    <strong>Competência em Aberto (Cálculo em Tempo Real):</strong> O valor abaixo atualiza automaticamente conforme inclusões ou desligamentos no quadro de vidas.
+                    <strong>Competência em Aberto ({faturamentoAtualCalculado.competencia}):</strong> O valor abaixo atualiza conforme vidas ativas e permite fechar o mês atual ou uma competência retroativa.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleFecharFaturaMesAtual}
-                  disabled={isFechandoFatura}
-                  className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] rounded-xl shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  title="Gera uma fotografia imutável para prestação de contas contábil e arquiva a competência"
-                >
-                  <Lock className="w-3 h-3 text-sun" />
-                  <span>{isFechandoFatura ? "Fechando..." : "Fechar & Congelar Fatura do Mês"}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-xl border border-emerald-200">
+                    <Calendar className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <select
+                      aria-label="Mês da competência a congelar"
+                      value={mesSelecionado}
+                      onChange={(e) => setMesSelecionado(Number(e.target.value))}
+                      className="bg-transparent text-forest font-bold text-[11px] outline-none cursor-pointer"
+                    >
+                      {MESES_ANO.map((m) => (
+                        <option key={m.valor} value={m.valor}>
+                          {m.nome}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Ano da competência a congelar"
+                      value={anoSelecionado}
+                      onChange={(e) => setAnoSelecionado(Number(e.target.value))}
+                      className="bg-transparent text-forest font-bold text-[11px] outline-none cursor-pointer"
+                    >
+                      {Array.from(
+                        { length: Math.max(5, new Date().getFullYear() - 2023 + 2) },
+                        (_, idx) => 2023 + idx
+                      ).map((anoOp) => (
+                        <option key={anoOp} value={anoOp}>
+                          {anoOp}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleFecharFaturaMesAtual}
+                    disabled={isFechandoFatura}
+                    className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] rounded-xl shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    title="Gera uma fotografia imutável da competência escolhida para prestação de contas contábil"
+                  >
+                    <Lock className="w-3 h-3 text-sun" />
+                    <span>
+                      {isFechandoFatura
+                        ? "Fechando..."
+                        : `Fechar & Congelar (${faturamentoAtualCalculado.competencia})`}
+                    </span>
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="p-3.5 bg-blue-50/80 border border-blue-200 rounded-2xl flex items-center justify-between gap-3 text-xs text-blue-950 flex-wrap">
@@ -5221,8 +5280,8 @@ export function PortalEmpresaView({
                   </div>
                   <div>
                     <h1 className="font-serif text-xl font-bold text-forest">Rede AcolheMente Saúde Mental</h1>
-                    <p className="text-xs text-forest/70">Gestão e Cuidado Psicológico Contínuo Corporativo</p>
-                    <span className="text-[10px] text-forest/60 font-mono">CNPJ: 45.892.120/0001-34 • acolhemente.com.br</span>
+                    <p className="text-xs text-forest/70">Elo Psicologia e Treinamento LTDA · Gestão e Cuidado Psicológico Contínuo Corporativo</p>
+                    <span className="text-[10px] text-forest/60 font-mono">CNPJ: 51.363.220/0001-10 • acolhemente.com.br</span>
                   </div>
                 </div>
 
@@ -5367,7 +5426,7 @@ export function PortalEmpresaView({
                 <div className="text-center">
                   <div className="w-48 border-b border-forest/40 pb-1 mb-1 mx-auto"></div>
                   <span className="font-bold block">Departamento Financeiro</span>
-                  <span className="text-[10px] text-forest/60">Rede AcolheMente</span>
+                  <span className="text-[10px] text-forest/60">Rede AcolheMente · Elo Psicologia e Treinamento LTDA</span>
                 </div>
                 <div className="text-center">
                   <div className="w-48 border-b border-forest/40 pb-1 mb-1 mx-auto"></div>

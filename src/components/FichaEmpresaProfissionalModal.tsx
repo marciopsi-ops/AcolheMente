@@ -57,6 +57,7 @@ import {
   getPerfilDocumentoCurto,
   getPerfilChavePixEfetiva,
   extractLegacySyncFields,
+  getOfertaDocumentoFechamento,
 } from "../types/faturamento";
 import { PerfisFaturamentoManagerModal } from "./PerfisFaturamentoManagerModal";
 import { formatCnpj, isValidCnpj, getCnpjValidationError } from "../utils/formatters";
@@ -779,7 +780,21 @@ export const FichaEmpresaProfissionalModal: React.FC<FichaEmpresaProfissionalMod
         }${perfilEmpresaAtivo.bancoConta ? ` · Cc ${perfilEmpresaAtivo.bancoConta}` : ""}\n`;
       }
     }
-    msg += `\nPermaneço à disposição para envio da Nota Fiscal / recibo correspondente.\nAtenciosamente,\n*${profNome}*`;
+    const ofertaDoc = getOfertaDocumentoFechamento({
+      perfis: perfisFaturamento,
+      perfilPadraoFicha: perfilEmpresaAtivo,
+      itensCobraveis: itensValidos,
+      fallbackVia: perfilEmpresaAtivo.via,
+    });
+
+    if (ofertaDoc === "nf_recibo") {
+      msg += `\nPermaneço à disposição para envio da Nota Fiscal / recibo correspondente.`;
+    } else if (ofertaDoc === "nf") {
+      msg += `\nPermaneço à disposição para envio da Nota Fiscal (NFS-e) correspondente.`;
+    } else if (ofertaDoc === "recibo") {
+      msg += `\nPermaneço à disposição para envio do recibo correspondente.`;
+    }
+    msg += `\nAtenciosamente,\n*${profNome}*`;
     return msg;
   };
 

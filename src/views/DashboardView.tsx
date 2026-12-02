@@ -1646,6 +1646,8 @@ export function DashboardView({
     data: new Date().toISOString().split("T")[0],
   });
   const [isAddingServicoAdmin, setIsAddingServicoAdmin] = useState(false);
+  const [fechamentoMesAdmin, setFechamentoMesAdmin] = useState<number>(() => new Date().getMonth() + 1);
+  const [fechamentoAnoAdmin, setFechamentoAnoAdmin] = useState<number>(() => new Date().getFullYear());
   const [isAddingFaixaPreco, setIsAddingFaixaPreco] = useState(false);
   const [novaFaixaPrecoForm, setNovaFaixaPrecoForm] = useState({
     deVidas: 1,
@@ -22245,8 +22247,18 @@ export function DashboardView({
               const totalTit = colabs.filter((c) => c.status !== "inativo" && c.status !== "desligado" && c.tipo !== "dependente").length;
               const totalDep = colabs.filter((c) => c.status !== "inativo" && c.status !== "desligado" && c.tipo === "dependente").length;
               const diaVencimento = Number(selectedEmpresa.faturamentoConfig?.diaVencimento ?? selectedEmpresa.diaVencimento ?? 10);
-              const chavePix = selectedEmpresa.faturamentoConfig?.chavePix || selectedEmpresa.chavePix || "45.892.120/0001-34";
-              const favorecidoPix = selectedEmpresa.faturamentoConfig?.favorecidoPix || selectedEmpresa.favorecidoPix || "Rede AcolheMente Saúde Mental";
+              const rawChavePixEmp = selectedEmpresa.faturamentoConfig?.chavePix || selectedEmpresa.chavePix || "";
+              const chavePix =
+                !rawChavePixEmp || rawChavePixEmp.replace(/\D/g, "") === "45892120000134"
+                  ? "51.363.220/0001-10"
+                  : rawChavePixEmp;
+              const rawFavEmp = selectedEmpresa.faturamentoConfig?.favorecidoPix || selectedEmpresa.favorecidoPix || "";
+              const favorecidoPix =
+                !rawFavEmp ||
+                rawFavEmp === "Rede AcolheMente Saúde Mental" ||
+                rawFavEmp === "Rede AcolheMente Saúde e Bem-Estar"
+                  ? "Elo Psicologia e Treinamento LTDA (Rede AcolheMente)"
+                  : rawFavEmp;
               const servicosAtuais: ServicoAdicionalItem[] = selectedEmpresa.servicosAdicionaisMesAtual || selectedEmpresa.faturamentoConfig?.servicosAdicionaisMesAtual || [];
               const historicoFaturas: FaturaHistoricoItem[] = selectedEmpresa.historicoFaturas || selectedEmpresa.faturamentoConfig?.historicoFaturas || [];
 
@@ -22275,14 +22287,30 @@ export function DashboardView({
               const now = new Date();
               const meses = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
               const competenciaAtual = `${meses[now.getMonth()]}/${now.getFullYear()}`;
+              const anosDisponiveisFechamento = Array.from(
+                { length: Math.max(5, now.getFullYear() - 2023 + 2) },
+                (_, idx) => 2023 + idx
+              );
+              const mesFechamentoNome = meses[fechamentoMesAdmin - 1] || meses[now.getMonth()];
+              const competenciaFechamentoAlvo = `${mesFechamentoNome}/${fechamentoAnoAdmin}`;
+              const competenciaNumericaAlvo = `${String(fechamentoMesAdmin).padStart(2, "0")}/${fechamentoAnoAdmin}`;
+              const isCompetenciaRetroativa =
+                fechamentoAnoAdmin < now.getFullYear() ||
+                (fechamentoAnoAdmin === now.getFullYear() && fechamentoMesAdmin < now.getMonth() + 1);
+              const jaCongeladaCompetenciaAlvo = historicoFaturas.some(
+                (f) =>
+                  (f.mes === fechamentoMesAdmin && f.ano === fechamentoAnoAdmin) ||
+                  f.competencia === competenciaFechamentoAlvo ||
+                  f.competencia === competenciaNumericaAlvo
+              );
 
               const handleSalvarParametrosFinanceiros = (campo: string, valor: any) => {
                 const currentConfig = selectedEmpresa.faturamentoConfig || {
                   modeloCobranca: "por_vida",
                   valorPorVida: 18,
                   diaVencimento: 10,
-                  chavePix: "45.892.120/0001-34",
-                  favorecidoPix: "Rede AcolheMente Saúde Mental",
+                  chavePix: "51.363.220/0001-10",
+                  favorecidoPix: "Elo Psicologia e Treinamento LTDA (Rede AcolheMente)",
                 };
                 const newConfig = { ...currentConfig, [campo]: valor };
                 const updates: any = {
@@ -22413,16 +22441,19 @@ export function DashboardView({
               };
 
               const handleFecharFaturaAdmin = () => {
-                const mesNome = meses[now.getMonth()];
-                const anoNum = now.getFullYear();
+                const mesAlvo = fechamentoMesAdmin;
+                const anoAlvo = fechamentoAnoAdmin;
+                const mesNome = meses[mesAlvo - 1] || meses[now.getMonth()];
+                const competenciaAlvo = `${mesNome}/${anoAlvo}`;
+                const competenciaNum = `${String(mesAlvo).padStart(2, "0")}/${anoAlvo}`;
 
                 const novoSnapshot: FaturaHistoricoItem = {
-                  id: `fat_${anoNum}_${String(now.getMonth() + 1).padStart(2, "0")}_${Date.now()}`,
-                  competencia: `${mesNome}/${anoNum}`,
-                  mes: now.getMonth() + 1,
-                  ano: anoNum,
+                  id: `fat_${anoAlvo}_${String(mesAlvo).padStart(2, "0")}_${Date.now()}`,
+                  competencia: competenciaAlvo,
+                  mes: mesAlvo,
+                  ano: anoAlvo,
                   dataFechamento: new Date().toISOString(),
-                  dataVencimento: `${String(diaVencimento).padStart(2, "0")}/${String(now.getMonth() + 1).padStart(2, "0")}/${anoNum}`,
+                  dataVencimento: `${String(diaVencimento).padStart(2, "0")}/${String(mesAlvo).padStart(2, "0")}/${anoAlvo}`,
                   status: "faturado",
                   quantidadeVidasFechamento: vidasAtivas,
                   quantidadeTitulares: totalTit,
@@ -22435,10 +22466,25 @@ export function DashboardView({
                   observacoes: calculoContrato.descricaoRegra,
                 };
 
-                const novoHistorico = [novoSnapshot, ...historicoFaturas.filter((f) => f.competencia !== novoSnapshot.competencia)];
+                const historicoSemDuplicado = historicoFaturas.filter(
+                  (f) =>
+                    !(
+                      (f.mes === mesAlvo && f.ano === anoAlvo) ||
+                      f.competencia === competenciaAlvo ||
+                      f.competencia === competenciaNum
+                    )
+                );
+                const novoHistorico = [novoSnapshot, ...historicoSemDuplicado].sort(
+                  (a, b) => (b.ano || 0) - (a.ano || 0) || (b.mes || 0) - (a.mes || 0)
+                );
                 handleUpdateEmpresaProperties(selectedEmpresa.id, {
                   historicoFaturas: novoHistorico,
                   servicosAdicionaisMesAtual: [],
+                  faturamentoConfig: {
+                    ...(selectedEmpresa.faturamentoConfig || {}),
+                    historicoFaturas: novoHistorico,
+                    servicosAdicionaisMesAtual: [],
+                  },
                 });
                 showToast(`Competência ${novoSnapshot.competencia} fechada e congelada no histórico!`, "success");
               };
@@ -22447,6 +22493,10 @@ export function DashboardView({
                 const novoHistorico = historicoFaturas.map((f) => (f.id === faturaId ? { ...f, status: novoStatus } : f));
                 handleUpdateEmpresaProperties(selectedEmpresa.id, {
                   historicoFaturas: novoHistorico,
+                  faturamentoConfig: {
+                    ...(selectedEmpresa.faturamentoConfig || {}),
+                    historicoFaturas: novoHistorico,
+                  },
                 });
                 showToast(`Status da fatura atualizado para ${novoStatus.toUpperCase()}`, "success");
               };
@@ -22456,6 +22506,10 @@ export function DashboardView({
                 const novoHistorico = historicoFaturas.filter((f) => f.id !== faturaId);
                 handleUpdateEmpresaProperties(selectedEmpresa.id, {
                   historicoFaturas: novoHistorico,
+                  faturamentoConfig: {
+                    ...(selectedEmpresa.faturamentoConfig || {}),
+                    historicoFaturas: novoHistorico,
+                  },
                 });
                 showToast("Fatura removida do histórico.", "success");
               };
@@ -22882,24 +22936,67 @@ export function DashboardView({
                       </p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
-                      <button
-                        type="button"
-                        onClick={() => setIsAddingServicoAdmin(!isAddingServicoAdmin)}
-                        className="px-3.5 py-2 bg-white/15 hover:bg-white/25 text-white font-bold text-xs rounded-xl border border-white/20 transition-all flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Plus className="w-4 h-4 text-sun" />
-                        <span>+ Lançar Evento/Extra</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleFecharFaturaAdmin}
-                        className="px-4 py-2 bg-sun hover:bg-sun-dark text-forest font-black text-xs rounded-xl shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
-                        title="Gera o snapshot imutável para a contabilidade e arquiva no histórico"
-                      >
-                        <Lock className="w-4 h-4 text-forest" />
-                        <span>Fechar & Congelar Mês</span>
-                      </button>
+                    <div className="flex flex-col items-start lg:items-end gap-2 w-full lg:w-auto">
+                      <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+                        <div className="flex items-center gap-1.5 bg-white/15 px-2.5 py-1.5 rounded-xl border border-white/20 text-xs">
+                          <Calendar className="w-3.5 h-3.5 text-sun shrink-0" />
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-white/80">
+                            Competência:
+                          </span>
+                          <select
+                            aria-label="Mês da competência a congelar"
+                            value={fechamentoMesAdmin}
+                            onChange={(e) => setFechamentoMesAdmin(Number(e.target.value))}
+                            className="bg-transparent text-white font-bold text-xs outline-none cursor-pointer [&>option]:text-forest"
+                          >
+                            {meses.map((mNome, idx) => (
+                              <option key={mNome} value={idx + 1}>
+                                {mNome}
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            aria-label="Ano da competência a congelar"
+                            value={fechamentoAnoAdmin}
+                            onChange={(e) => setFechamentoAnoAdmin(Number(e.target.value))}
+                            className="bg-transparent text-white font-bold text-xs outline-none cursor-pointer [&>option]:text-forest"
+                          >
+                            {anosDisponiveisFechamento.map((anoOp) => (
+                              <option key={anoOp} value={anoOp}>
+                                {anoOp}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setIsAddingServicoAdmin(!isAddingServicoAdmin)}
+                          className="px-3.5 py-2 bg-white/15 hover:bg-white/25 text-white font-bold text-xs rounded-xl border border-white/20 transition-all flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Plus className="w-4 h-4 text-sun" />
+                          <span>+ Lançar Evento/Extra</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleFecharFaturaAdmin}
+                          className="px-4 py-2 bg-sun hover:bg-sun-dark text-forest font-black text-xs rounded-xl shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
+                          title={`Gera o snapshot imutável da competência ${competenciaFechamentoAlvo} e arquiva no histórico`}
+                        >
+                          <Lock className="w-4 h-4 text-forest" />
+                          <span>
+                            {jaCongeladaCompetenciaAlvo
+                              ? `Re-congelar ${mesFechamentoNome.slice(0, 3)}/${fechamentoAnoAdmin}`
+                              : `Fechar & Congelar (${mesFechamentoNome.slice(0, 3)}/${fechamentoAnoAdmin})`}
+                          </span>
+                        </button>
+                      </div>
+                      {(isCompetenciaRetroativa || jaCongeladaCompetenciaAlvo) && (
+                        <span className="text-[10px] text-white/85">
+                          {isCompetenciaRetroativa ? `Competência retroativa (${competenciaFechamentoAlvo})` : `Competência ${competenciaFechamentoAlvo}`}
+                          {jaCongeladaCompetenciaAlvo ? " · já existe registro congelado e será atualizado ao confirmar." : "."}
+                        </span>
+                      )}
                     </div>
                   </div>
 

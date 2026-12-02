@@ -13,11 +13,13 @@ import {
   EyeOff,
   Landmark,
   AlertCircle,
+  FileText,
 } from "lucide-react";
 import {
   PerfilFaturamentoItem,
   SubtipoPerfilFaturamento,
   ViaFaturamento,
+  shouldPerfilEmitirNfRecibo,
 } from "../types/faturamento";
 import { formatCnpj, isValidCnpj, getCnpjValidationError } from "../utils/formatters";
 
@@ -79,6 +81,7 @@ export const PerfisFaturamentoPanel: React.FC<PerfisFaturamentoPanelProps> = ({
         apelido: "Caixa / Dinheiro Físico",
         padrao: listaLocal.length === 0,
         declararIr: false,
+        emiteNfRecibo: false,
         titularNome: profissionalNomePadrao,
         cpf: "",
         chavePix: "",
@@ -91,6 +94,7 @@ export const PerfisFaturamentoPanel: React.FC<PerfisFaturamentoPanelProps> = ({
         apelido: perfisPF.length === 0 ? "CPF Principal" : `Conta CPF ${perfisPF.length + 1}`,
         padrao: listaLocal.length === 0,
         declararIr: true,
+        emiteNfRecibo: true,
         titularNome: profissionalNomePadrao,
         cpf: "",
         chavePix: "",
@@ -109,6 +113,7 @@ export const PerfisFaturamentoPanel: React.FC<PerfisFaturamentoPanelProps> = ({
       apelido: perfisPJ.length === 0 ? "Clínica / Empresa Principal" : `Empresa ${perfisPJ.length + 1}`,
       padrao: listaLocal.length === 0,
       declararIr: false,
+      emiteNfRecibo: true,
       razaoSocial: "",
       nomeFantasia: "",
       cnpj: "",
@@ -161,11 +166,21 @@ export const PerfisFaturamentoPanel: React.FC<PerfisFaturamentoPanelProps> = ({
       }
     }
 
+    const declararIrNorm =
+      editandoItem.via === "PJ" ? false : Boolean(editandoItem.declararIr);
+    const emiteNfReciboNorm =
+      typeof editandoItem.emiteNfRecibo === "boolean"
+        ? editandoItem.emiteNfRecibo
+        : editandoItem.via === "PJ"
+        ? true
+        : declararIrNorm;
+
     const normalizado: PerfilFaturamentoItem = {
       ...editandoItem,
       apelido: editandoItem.apelido.trim(),
       cnpj: editandoItem.via === "PJ" && editandoItem.cnpj?.trim() ? formatCnpj(editandoItem.cnpj) : editandoItem.cnpj,
-      declararIr: editandoItem.via === "PJ" ? false : Boolean(editandoItem.declararIr),
+      declararIr: declararIrNorm,
+      emiteNfRecibo: emiteNfReciboNorm,
       nomeFantasia:
         editandoItem.via === "PJ"
           ? editandoItem.nomeFantasia?.trim() || editandoItem.apelido.trim()
@@ -205,9 +220,29 @@ export const PerfisFaturamentoPanel: React.FC<PerfisFaturamentoPanelProps> = ({
   const handleToggleIrDireto = async (id: string) => {
     const novaLista = listaLocal.map((item) => {
       if (item.id !== id || item.via === "PJ") return item;
-      return { ...item, declararIr: !item.declararIr };
+      const nextIr = !item.declararIr;
+      return {
+        ...item,
+        declararIr: nextIr,
+        emiteNfRecibo: nextIr,
+      };
     });
     await persistirLista(novaLista, "Regra de base IRPF atualizada neste perfil!");
+  };
+
+  const handleToggleEmiteNfReciboDireto = async (id: string) => {
+    const novaLista = listaLocal.map((item) => {
+      if (item.id !== id) return item;
+      const atual = shouldPerfilEmitirNfRecibo(item);
+      return {
+        ...item,
+        emiteNfRecibo: !atual,
+      };
+    });
+    await persistirLista(
+      novaLista,
+      "Regra de oferta de NF / Recibo atualizada neste perfil!"
+    );
   };
 
   const handleConfirmarExclusao = async () => {
@@ -356,10 +391,17 @@ export const PerfisFaturamentoPanel: React.FC<PerfisFaturamentoPanelProps> = ({
                   value={editandoItem.subtipo}
                   onChange={(e) => {
                     const novoSub = e.target.value as SubtipoPerfilFaturamento;
+                    const nextIr = novoSub === "dinheiro_fisico" ? false : editandoItem.declararIr;
                     setEditandoItem({
                       ...editandoItem,
                       subtipo: novoSub,
-                      declararIr: novoSub === "dinheiro_fisico" ? false : editandoItem.declararIr,
+                      declararIr: nextIr,
+                      emiteNfRecibo:
+                        novoSub === "dinheiro_fisico"
+                          ? false
+                          : typeof editandoItem.emiteNfRecibo === "boolean"
+                          ? editandoItem.emiteNfRecibo
+                          : nextIr,
                     });
                   }}
                   className="w-full px-3 py-2 bg-white border border-soft rounded-xl text-forest focus:border-forest outline-none"
@@ -450,12 +492,14 @@ export const PerfisFaturamentoPanel: React.FC<PerfisFaturamentoPanelProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    const nextIr = !editandoItem.declararIr;
                     setEditandoItem({
                       ...editandoItem,
-                      declararIr: !editandoItem.declararIr,
-                    })
-                  }
+                      declararIr: nextIr,
+                      emiteNfRecibo: nextIr,
+                    });
+                  }}
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                     editandoItem.declararIr
                       ? "bg-emerald-50 text-emerald-900 border-emerald-300"
@@ -475,6 +519,53 @@ export const PerfisFaturamentoPanel: React.FC<PerfisFaturamentoPanelProps> = ({
                   )}
                 </button>
               </div>
+
+              {/* Chave seletora explícita: Este perfil emite NF / Recibo */}
+              {(() => {
+                const emiteAtivo = shouldPerfilEmitirNfRecibo(editandoItem);
+                return (
+                  <div className="sm:col-span-2 p-3 bg-white rounded-xl border border-soft flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <span className="font-bold text-forest block text-xs">
+                        Este perfil emite NF / Recibo?
+                      </span>
+                      <span className="text-[11px] text-forest/65 block">
+                        {emiteAtivo
+                          ? "Ativado: as mensagens de fechamento no WhatsApp oferecem emissão de recibo."
+                          : "Desativado: as mensagens de fechamento NÃO oferecem emissão de recibo nem NF."}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={emiteAtivo}
+                      onClick={() =>
+                        setEditandoItem({
+                          ...editandoItem,
+                          emiteNfRecibo: !emiteAtivo,
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                        emiteAtivo
+                          ? "bg-emerald-50 text-emerald-900 border-emerald-300"
+                          : "bg-amber-50 text-amber-900 border-amber-300"
+                      }`}
+                    >
+                      {emiteAtivo ? (
+                        <>
+                          <FileText className="w-3.5 h-3.5 text-emerald-700" />
+                          <span>Sim • Emite Recibo</span>
+                        </>
+                      ) : (
+                        <>
+                          <EyeOff className="w-3.5 h-3.5 text-amber-700" />
+                          <span>Não • Não Emite</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -670,6 +761,53 @@ export const PerfisFaturamentoPanel: React.FC<PerfisFaturamentoPanelProps> = ({
                   />
                 </div>
               </div>
+
+              {/* Chave seletora explícita: Este perfil emite NF / Recibo (PJ) */}
+              {(() => {
+                const emiteAtivo = shouldPerfilEmitirNfRecibo(editandoItem);
+                return (
+                  <div className="sm:col-span-2 p-3 bg-white rounded-xl border border-soft flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <span className="font-bold text-forest block text-xs">
+                        Este perfil emite NF / Recibo?
+                      </span>
+                      <span className="text-[11px] text-forest/65 block">
+                        {emiteAtivo
+                          ? "Ativado: as mensagens de fechamento no WhatsApp oferecem emissão de Nota Fiscal (NFS-e)."
+                          : "Desativado: as mensagens de fechamento NÃO oferecem emissão de NF nem recibo."}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={emiteAtivo}
+                      onClick={() =>
+                        setEditandoItem({
+                          ...editandoItem,
+                          emiteNfRecibo: !emiteAtivo,
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                        emiteAtivo
+                          ? "bg-blue-50 text-blue-900 border-blue-300"
+                          : "bg-amber-50 text-amber-900 border-amber-300"
+                      }`}
+                    >
+                      {emiteAtivo ? (
+                        <>
+                          <FileText className="w-3.5 h-3.5 text-blue-700" />
+                          <span>Sim • Emite NF</span>
+                        </>
+                      ) : (
+                        <>
+                          <EyeOff className="w-3.5 h-3.5 text-amber-700" />
+                          <span>Não • Não Emite</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -808,27 +946,43 @@ export const PerfisFaturamentoPanel: React.FC<PerfisFaturamentoPanelProps> = ({
                     </div>
                   </div>
 
-                  <div className="pt-2.5 border-t border-soft/70 flex items-center justify-between gap-2 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleIrDireto(p.id)}
-                      className={`font-semibold flex items-center gap-1 cursor-pointer hover:underline ${
-                        p.declararIr ? "text-emerald-800" : "text-amber-800"
-                      }`}
-                      title="Clique para alternar se este perfil compõe a base do Receita Saúde / IRPF"
-                    >
-                      {p.declararIr ? (
-                        <>
-                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
-                          <span>Entra no IRPF / Receita Saúde</span>
-                        </>
-                      ) : (
-                        <>
-                          <EyeOff className="w-3.5 h-3.5 text-amber-700" />
-                          <span>Fora do IRPF (Caixa Gerencial)</span>
-                        </>
-                      )}
-                    </button>
+                  <div className="pt-2.5 border-t border-soft/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleIrDireto(p.id)}
+                        className={`font-semibold flex items-center gap-1 cursor-pointer hover:underline ${
+                          p.declararIr ? "text-emerald-800" : "text-amber-800"
+                        }`}
+                        title="Clique para alternar se este perfil compõe a base do Receita Saúde / IRPF"
+                      >
+                        {p.declararIr ? (
+                          <>
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>Entra no IRPF / Receita Saúde</span>
+                          </>
+                        ) : (
+                          <>
+                            <EyeOff className="w-3.5 h-3.5 text-amber-700" />
+                            <span>Fora do IRPF (Caixa Gerencial)</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleToggleEmiteNfReciboDireto(p.id)}
+                        className={`font-semibold flex items-center gap-1 cursor-pointer hover:underline ${
+                          shouldPerfilEmitirNfRecibo(p) ? "text-emerald-800" : "text-forest/55"
+                        }`}
+                        title="Clique para alternar se as mensagens oferecem emissão de recibo/NF"
+                      >
+                        <FileText className="w-3 h-3" />
+                        <span>
+                          {shouldPerfilEmitirNfRecibo(p) ? "Emite Recibo" : "Sem oferta de NF/Recibo"}
+                        </span>
+                      </button>
+                    </div>
 
                     {!p.padrao && (
                       <button
@@ -931,10 +1085,25 @@ export const PerfisFaturamentoPanel: React.FC<PerfisFaturamentoPanelProps> = ({
                 </div>
               </div>
 
-              <div className="pt-2.5 border-t border-soft/70 flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-blue-900/80 font-medium">
-                  Tributação PJ (NFS-e) · Fora do Carnê-Leão PF
-                </span>
+              <div className="pt-2.5 border-t border-soft/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-blue-900/80 font-medium">
+                    Tributação PJ (NFS-e) · Fora do Carnê-Leão PF
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleEmiteNfReciboDireto(p.id)}
+                    className={`font-semibold flex items-center gap-1 cursor-pointer hover:underline ${
+                      shouldPerfilEmitirNfRecibo(p) ? "text-blue-800" : "text-amber-800"
+                    }`}
+                    title="Clique para alternar se as mensagens oferecem emissão de NF/Recibo"
+                  >
+                    <FileText className="w-3 h-3" />
+                    <span>
+                      {shouldPerfilEmitirNfRecibo(p) ? "Emite NF" : "Sem oferta de NF/Recibo"}
+                    </span>
+                  </button>
+                </div>
                 {!p.padrao && (
                   <button
                     type="button"

@@ -34,6 +34,7 @@ import {
   shouldDeclararIrForItem,
   formatPerfilCurtoLabel,
   extractLegacySyncFields,
+  getOfertaDocumentoFechamento,
 } from "../types/faturamento";
 import { doc, getDoc, updateDoc, serverTimestamp, deleteDoc } from "firebase/firestore";
 import { db } from "../lib/firebase";
@@ -1013,7 +1014,21 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
       txt += `\n`;
     }
 
-    txt += `Caso necessite de recibo individual ou consolidado para reembolso/declaração, estou à disposição!\n`;
+    const ofertaDoc = getOfertaDocumentoFechamento({
+      perfis: listaPerfis,
+      perfilPadraoFicha: pAtivo,
+      itensCobraveis: dados.sessoesCobraveis,
+      fallbackVia: pAtivo.via,
+    });
+
+    if (ofertaDoc === "recibo") {
+      txt += `Caso necessite de recibo individual ou consolidado para reembolso/declaração, estou à disposição!\n`;
+    } else if (ofertaDoc === "nf") {
+      txt += `Caso necessite da Nota Fiscal (NFS-e) correspondente, estou à disposição!\n`;
+    } else if (ofertaDoc === "nf_recibo") {
+      txt += `Caso necessite de Nota Fiscal (NFS-e) ou recibo correspondente, estou à disposição!\n`;
+    }
+
     txt += `Atenciosamente,\n*${profNome}*${profCrp ? ` (CRP: ${profCrp})` : ""}`;
     if (pAtivo.via === "PJ" && (pAtivo.razaoSocial || pAtivo.nomeFantasia)) {
       txt += `\n_${pAtivo.razaoSocial || pAtivo.nomeFantasia}_`;
@@ -1032,6 +1047,7 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
     customInicioFechamento,
     customFimFechamento,
     perfilResolvidoPaciente,
+    listaPerfis,
   ]);
 
   const statusFechamentoToolbar = useMemo(() => {

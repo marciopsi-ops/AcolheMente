@@ -28,6 +28,12 @@ export interface PerfilFaturamentoItem {
    * - Em perfis "empresa_cnpj" (PJ), é sempre false pois a tributação ocorre no CNPJ.
    */
   declararIr: boolean;
+  /**
+   * Define explicitamente se este perfil emite Nota Fiscal (NFS-e) ou Recibo nas mensagens de fechamento.
+   * - Em perfis "conta_cpf" com `declararIr: true` e em perfis "PJ", nasce como `true` por padrão.
+   * - Em perfis "dinheiro_fisico" ou "conta_cpf" com `declararIr: false`, nasce como `false` por padrão.
+   */
+  emiteNfRecibo?: boolean;
 
   // Campos Pessoa Física / Caixa
   titularNome?: string;
@@ -64,6 +70,7 @@ export function normalizePerfisFaturamento(source?: any): PerfilFaturamentoItem[
         apelido: "CPF Principal",
         padrao: true,
         declararIr: true,
+        emiteNfRecibo: true,
       },
     ];
   }
@@ -116,18 +123,29 @@ export function normalizePerfisFaturamento(source?: any): PerfilFaturamentoItem[
         (item.id === "pj_principal" ||
           rawList.findIndex((x) => x.via === "PJ") === rawList.indexOf(item));
 
+      const declararIrResolvido =
+        via === "PJ"
+          ? false
+          : typeof item.declararIr === "boolean"
+          ? item.declararIr
+          : subtipo === "dinheiro_fisico"
+          ? false
+          : true;
+      const emiteNfReciboResolvido =
+        typeof item.emiteNfRecibo === "boolean"
+          ? item.emiteNfRecibo
+          : via === "PJ"
+          ? true
+          : subtipo === "dinheiro_fisico"
+          ? false
+          : declararIrResolvido;
+
       return {
         ...item,
         via,
         subtipo,
-        declararIr:
-          via === "PJ"
-            ? false
-            : typeof item.declararIr === "boolean"
-            ? item.declararIr
-            : subtipo === "dinheiro_fisico"
-            ? false
-            : true,
+        declararIr: declararIrResolvido,
+        emiteNfRecibo: emiteNfReciboResolvido,
         titularNome:
           via === "PF"
             ? item.titularNome?.trim() || nomeProf
@@ -177,6 +195,7 @@ export function normalizePerfisFaturamento(source?: any): PerfilFaturamentoItem[
             "Empresa Principal (CNPJ)",
           padrao: padraoVia === "PJ",
           declararIr: false,
+          emiteNfRecibo: true,
           razaoSocial: pjMerged.razaoSocial || "",
           nomeFantasia: pjMerged.nomeFantasia || "",
           cnpj: pjMerged.cnpj || "",
@@ -209,6 +228,7 @@ export function normalizePerfisFaturamento(source?: any): PerfilFaturamentoItem[
       apelido: "CPF Principal",
       padrao: padraoVia === "PF" || !temPjFallback,
       declararIr: true,
+      emiteNfRecibo: true,
       titularNome: nomeProf,
       cpf: cpfProf,
       chavePix: pixProf,
@@ -226,6 +246,7 @@ export function normalizePerfisFaturamento(source?: any): PerfilFaturamentoItem[
         "Empresa Principal (CNPJ)",
       padrao: padraoVia === "PJ",
       declararIr: false,
+      emiteNfRecibo: true,
       razaoSocial: pjMerged.razaoSocial || "",
       nomeFantasia: pjMerged.nomeFantasia || "",
       cnpj: pjMerged.cnpj || "",
@@ -277,6 +298,85 @@ export function shouldDeclararIrForItem(
     return item.declararIrOverride;
   }
   return perfilResolvido.declararIr !== false;
+}
+
+/**
+ * Indica se o perfil de faturamento está configurado para emitir NF ou Recibo.
+ * Mantém retrocompatibilidade com perfis antigos sem o campo explícito.
+ */
+export function shouldPerfilEmitirNfRecibo(
+  perfil?: PerfilFaturamentoItem | null
+): boolean {
+  if (!perfil) return false;
+  if (typeof perfil.emiteNfRecibo === "boolean") {
+    return perfil.emiteNfRecibo;
+  }
+  if (perfil.via === "PJ") return true;
+  if (perfil.subtipo === "dinheiro_fisico") return false;
+  return perfil.declararIr !== false;
+}
+
+export type OfertaDocumentoFechamento = "nenhum" | "recibo" | "nf" | "nf_recibo";
+
+/**
+ * Determina se a mensagem de fechamento deve oferecer Recibo, Nota Fiscal (NFS-e),
+ * ambos ou omitir qualquer oferta fiscal com base no perfil vinculado e nos lançamentos.
+ */
+export function getOfertaDocumentoFechamento(params: {
+  perfis: PerfilFaturamentoItem[];
+  perfilPadraoFicha: PerfilFaturamentoItem;
+  itensCobraveis?: Array<{
+    perfilFaturamentoId?: string;
+    viaFaturamento?: ViaFaturamento;
+    declararIrOverride?: boolean;
+    statusFiscal?: string;
+    statusNotaFiscal?: string;
+    formaPagamento?: string;
+  }>;
+  fallbackVia?: ViaFaturamento | null;
+}): OfertaDocumentoFechamento {
+  const { perfis, perfilPadraoFicha, itensCobraveis = [], fallbackVia } = params;
+
+  if (itensCobraveis.length === 0) {
+    if (!shouldPerfilEmitirNfRecibo(perfilPadraoFicha)) return "nenhum";
+    return perfilPadraoFicha.via === "PJ" ? "nf" : "recibo";
+  }
+
+  let ofereceNf = false;
+  let ofereceRecibo = false;
+
+  itensCobraveis.forEach((item) => {
+    const statusDoc = item.statusFiscal || item.statusNotaFiscal;
+    if (statusDoc === "dispensado" || statusDoc === "dispensada") {
+      return;
+    }
+
+    const perfilLinha = resolvePerfilFaturamentoAtivo(
+      perfis,
+      item.perfilFaturamentoId || perfilPadraoFicha.id,
+      item.viaFaturamento || fallbackVia || perfilPadraoFicha.via
+    );
+
+    if (!shouldPerfilEmitirNfRecibo(perfilLinha)) {
+      return;
+    }
+
+    if (perfilLinha.via === "PJ") {
+      ofereceNf = true;
+      return;
+    }
+
+    if (item.declararIrOverride === false) {
+      return;
+    }
+
+    ofereceRecibo = true;
+  });
+
+  if (ofereceNf && ofereceRecibo) return "nf_recibo";
+  if (ofereceNf) return "nf";
+  if (ofereceRecibo) return "recibo";
+  return "nenhum";
 }
 
 /**
