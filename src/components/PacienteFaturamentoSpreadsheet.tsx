@@ -25,6 +25,7 @@ import {
   Banknote,
   EyeOff,
   ShieldCheck,
+  StickyNote,
 } from "lucide-react";
 import {
   PerfilFaturamentoItem,
@@ -351,6 +352,15 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
   const [selectedNfIds, setSelectedNfIds] = useState<string[]>([]);
   const [selectedReciboIds, setSelectedReciboIds] = useState<string[]>([]);
   const [modalCarneLeao, setModalCarneLeao] = useState<boolean>(false);
+  const [modalFechamentoOpen, setModalFechamentoOpen] = useState<boolean>(false);
+  const [competenciaFechamento, setCompetenciaFechamento] = useState<string>(currentMonthStr);
+  const [customInicioFechamento, setCustomInicioFechamento] = useState<string>("");
+  const [customFimFechamento, setCustomFimFechamento] = useState<string>("");
+  const [mensagemFechamentoDraft, setMensagemFechamentoDraft] = useState<string>("");
+  const [mensagemFechamentoEditada, setMensagemFechamentoEditada] = useState<boolean>(false);
+  const [sessaoAnotacaoModal, setSessaoAnotacaoModal] = useState<SessaoFaturamentoItem | null>(null);
+  const [anotacaoTextoDraft, setAnotacaoTextoDraft] = useState<string>("");
+  const [salvandoAnotacao, setSalvandoAnotacao] = useState<boolean>(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const profNome = profissionalLogado?.name || profissionalLogado?.nome || "Profissional Responsável";
@@ -404,6 +414,7 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
   }, [itensSessoes]);
 
   // Métricas Consolidadas do Período (Gerencial + Separação Tributável IRPF vs Caixa s/ IR vs PJ)
+  // Regra: sessões "agendada" (sem baixa), remarcadas, canceladas ou faltas sem aviso NÃO são cobradas e não entram no fechamento.
   const metricas = useMemo(() => {
     let realizadas = 0;
     let faltasCobradas = 0;
@@ -418,8 +429,9 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
     let qtdTributavelIr = 0;
 
     sessoesFiltradas.forEach((s) => {
+      const cobravel = isSessaoCobravel(s);
       const isenta = isSessaoIsentaCobranca(s);
-      const v = isenta && s.statusPagamento !== "pago" ? 0 : Number(s.valor) || 0;
+      const v = cobravel ? Number(s.valor) || 0 : 0;
       totalGeral += v;
       if (s.statusAtendimento === "realizada") realizadas++;
       if (s.statusAtendimento === "falta_cobrada") {
@@ -429,13 +441,13 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
       if (s.statusAtendimento === "agendada") agendadas++;
       if (s.statusAtendimento === "falta_sem_aviso") faltas++;
 
-      if (s.statusPagamento === "pago") {
-        totalPago += v;
-      } else if (!isenta) {
-        totalPendente += v;
-      }
+      if (cobravel) {
+        if (s.statusPagamento === "pago") {
+          totalPago += v;
+        } else {
+          totalPendente += v;
+        }
 
-      if (!isenta || s.statusPagamento === "pago") {
         const entraIr = isSessaoDeclaravelIr(s);
         if (entraIr) {
           qtdTributavelIr++;
@@ -446,6 +458,8 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
         } else {
           totalSemIrOuPj += v;
         }
+      } else if (isenta && s.statusPagamento === "pago") {
+        totalPago += Number(s.valor) || 0;
       }
     });
 
@@ -466,10 +480,10 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
   }, [sessoesFiltradas, listaPerfis, localPerfilId, perfilAtivo]);
 
   // Apenas sessões com pendência fiscal ("pendente") e passíveis de cobrança aparecem nos assistentes de NF/Recibo.
-  // Sessões marcadas como "NF Emitida" / "Recibo Emitido" ("emitido") ou "Dispensada" nunca aparecem nesta relação.
+  // Sessões agendadas (sem baixa), isentas ou marcadas como "Emitido" / "Dispensada" nunca aparecem nesta relação.
   const sessoesPendentesEmissao = useMemo(() => {
     return sessoesFiltradas.filter((s) => {
-      if (isSessaoIsentaCobranca(s)) return false;
+      if (!isSessaoCobravel(s)) return false;
       const statusFiscalLinha = resolveStatusFiscalSessao(s, resolverPerfilDaSessao(s));
       return statusFiscalLinha === "pendente";
     });
@@ -537,7 +551,7 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
       sessao,
       resolverPerfilDaSessao(sessao)
     );
-    if (!isSessaoIsentaCobranca(sessao) && statusFiscalLinha === "pendente") {
+    if (isSessaoCobravel(sessao) && statusFiscalLinha === "pendente") {
       setSelectedReciboIds([sessao.id]);
       setModalRecibo({ isOpen: true, isConsolidado: true });
       return;
@@ -852,32 +866,107 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
     return `${meses[idx] || mes} de ${ano}`;
   };
 
-  const gerarTextoFechamentoWhatsApp = () => {
-    const sessoesFinalizadas = sessoesFiltradas.filter(
+  const dadosFechamentoCompetencia = useMemo(() => {
+    const sessoesDoPeriodo = itensSessoes
+      .filter((s) => {
+        if (competenciaFechamento === "todas") return true;
+        if (competenciaFechamento === "custom") {
+          if (customInicioFechamento && (s.data || "") < customInicioFechamento) return false;
+          if (customFimFechamento && (s.data || "") > customFimFechamento) return false;
+          return true;
+        }
+        return (s.data || "").startsWith(competenciaFechamento);
+      })
+      .sort((a, b) => (a.data > b.data ? 1 : -1));
+
+    // Regra rígida: sessões "agendada" (assim como remarcadas/canceladas/faltas sem aviso) NÃO entram no fechamento.
+    const sessoesCobraveis = sessoesDoPeriodo.filter(
       (s) => s.statusAtendimento === "realizada" || s.statusAtendimento === "falta_cobrada"
     );
-    const datas = sessoesFinalizadas
+    const agendadasExcluidas = sessoesDoPeriodo.filter(
+      (s) => s.statusAtendimento === "agendada"
+    );
+    const isentasExcluidas = sessoesDoPeriodo.filter(
+      (s) => isSessaoIsentaCobranca(s) || s.statusAtendimento === "falta_sem_aviso"
+    );
+
+    const realizadas = sessoesCobraveis.filter(
+      (s) => s.statusAtendimento === "realizada"
+    ).length;
+    const faltasCobradas = sessoesCobraveis.filter(
+      (s) => s.statusAtendimento === "falta_cobrada"
+    ).length;
+
+    let totalFechamento = 0;
+    let totalPago = 0;
+    let totalPendente = 0;
+    sessoesCobraveis.forEach((s) => {
+      const val = Number(s.valor) || 0;
+      totalFechamento += val;
+      if (s.statusPagamento === "pago") {
+        totalPago += val;
+      } else {
+        totalPendente += val;
+      }
+    });
+
+    return {
+      sessoesDoPeriodo,
+      sessoesCobraveis,
+      agendadasExcluidas,
+      isentasExcluidas,
+      realizadas,
+      faltasCobradas,
+      totalFechamento,
+      totalPago,
+      totalPendente,
+    };
+  }, [
+    itensSessoes,
+    competenciaFechamento,
+    customInicioFechamento,
+    customFimFechamento,
+  ]);
+
+  const gerarTextoFechamentoWhatsApp = (
+    compAlvo: string = competenciaFechamento,
+    dados: typeof dadosFechamentoCompetencia = dadosFechamentoCompetencia,
+    iniCustom: string = customInicioFechamento,
+    fimCustom: string = customFimFechamento
+  ) => {
+    const datas = dados.sessoesCobraveis
       .map((s) =>
         s.statusAtendimento === "falta_cobrada"
           ? `${fmtDataBr(s.data)} (falta cobrada)`
           : fmtDataBr(s.data)
       )
       .join(", ");
-    const periodoTxt =
-      filtroPeriodo === "todas" ? "Período Geral" : fmtMesExtenso(filtroPeriodo);
+
+    let periodoTxt = "Período Geral";
+    if (compAlvo === "custom") {
+      if (iniCustom || fimCustom) {
+        periodoTxt = `${iniCustom ? fmtDataBr(iniCustom) : "Início"} a ${
+          fimCustom ? fmtDataBr(fimCustom) : "Atual"
+        }`;
+      } else {
+        periodoTxt = "Período Personalizado";
+      }
+    } else if (compAlvo !== "todas") {
+      periodoTxt = fmtMesExtenso(compAlvo);
+    }
 
     let txt = `Olá, *${pacienteNome.split(" ")[0]}*! Tudo bem?\n\n`;
     txt += `Passando para compartilhar o fechamento dos atendimentos clínicos (*${periodoTxt}*):\n\n`;
-    txt += `• *Sessões Realizadas:* ${metricas.realizadas}\n`;
-    if (metricas.faltasCobradas > 0) {
-      txt += `• *Faltas Cobradas:* ${metricas.faltasCobradas}\n`;
+    txt += `• *Sessões Realizadas:* ${dados.realizadas}\n`;
+    if (dados.faltasCobradas > 0) {
+      txt += `• *Faltas Cobradas:* ${dados.faltasCobradas}\n`;
     }
     if (datas) txt += `• *Datas:* ${datas}\n`;
-    txt += `• *Valor Total:* ${fmtMoeda(metricas.totalGeral)}\n`;
+    txt += `• *Valor Total:* ${fmtMoeda(dados.totalFechamento)}\n`;
     txt += `• *Status:* ${
-      metricas.totalPendente <= 0
+      dados.totalPendente <= 0
         ? "Totalmente Quitado"
-        : `Pendente: ${fmtMoeda(metricas.totalPendente)}`
+        : `Pendente: ${fmtMoeda(dados.totalPendente)}`
     }\n\n`;
 
     const pAtivo = perfilResolvidoPaciente;
@@ -894,8 +983,8 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
         ? pAtivo.razaoSocial || pAtivo.nomeFantasia || profNome
         : pAtivo.titularNome || profNome;
 
-    if (pixAtivo && metricas.totalPendente > 0) {
-      txt += `*Chave Pix para Regularização (${
+    if (pixAtivo && dados.totalPendente > 0) {
+      txt += `*Chave Pix para Pagamento (${
         pAtivo.via === "PJ" ? "Conta Jurídica" : formatPerfilCurtoLabel(pAtivo)
       }):*\n${pixAtivo}\n`;
       if (titularPix) txt += `• *Favorecido:* ${titularPix}\n`;
@@ -908,6 +997,45 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
       txt += `\n_${pAtivo.razaoSocial || pAtivo.nomeFantasia}_`;
     }
     return txt;
+  };
+
+  useEffect(() => {
+    if (!modalFechamentoOpen || mensagemFechamentoEditada) return;
+    setMensagemFechamentoDraft(gerarTextoFechamentoWhatsApp());
+  }, [
+    modalFechamentoOpen,
+    mensagemFechamentoEditada,
+    dadosFechamentoCompetencia,
+    competenciaFechamento,
+    customInicioFechamento,
+    customFimFechamento,
+    perfilResolvidoPaciente,
+  ]);
+
+  const handleAbrirModalFechamento = () => {
+    let compSugerida = filtroPeriodo;
+    if (filtroPeriodo === "todas") {
+      const mesesComCobraveis = mesesDisponiveis.filter((m) =>
+        itensSessoes.some(
+          (s) =>
+            (s.data || "").startsWith(m) &&
+            (s.statusAtendimento === "realizada" || s.statusAtendimento === "falta_cobrada")
+        )
+      );
+      if (mesesComCobraveis.includes(currentMonthStr)) {
+        compSugerida = currentMonthStr;
+      } else if (mesesComCobraveis.length > 0) {
+        compSugerida = mesesComCobraveis[0];
+      } else {
+        compSugerida = currentMonthStr;
+      }
+    } else if (filtroPeriodo === "custom") {
+      setCustomInicioFechamento(dataInicioCustom);
+      setCustomFimFechamento(dataFimCustom);
+    }
+    setCompetenciaFechamento(compSugerida);
+    setMensagemFechamentoEditada(false);
+    setModalFechamentoOpen(true);
   };
 
   // Perfil PJ efetivo para o Assistente NFS-e (usa o perfil da ficha se for PJ, ou o primeiro PJ disponível)
@@ -1308,6 +1436,11 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
           <div className="text-base sm:text-lg font-extrabold text-forest font-mono tabular-nums">
             {fmtMoeda(metricas.totalGeral)}
           </div>
+          {metricas.agendadas > 0 && (
+            <div className="text-[10px] text-sky-800/80 mt-0.5 tabular-nums">
+              {metricas.agendadas} agendada(s) sem cobrança
+            </div>
+          )}
           {metricas.totalSemIrOuPj > 0 && (
             <div className="text-[10px] text-forest/55 mt-0.5 tabular-nums">
               IRPF: {fmtMoeda(metricas.totalTributavelIr)} · s/ IR ou PJ:{" "}
@@ -1375,18 +1508,10 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
 
         <button
           type="button"
-          disabled={sessoesFiltradas.length === 0}
-          onClick={() => {
-            const texto = gerarTextoFechamentoWhatsApp();
-            const phoneClean = (pacienteTelefone || "").replace(/\D/g, "");
-            const url = phoneClean
-              ? `https://wa.me/55${phoneClean}?text=${encodeURIComponent(texto)}`
-              : `https://wa.me/?text=${encodeURIComponent(texto)}`;
-            window.open(url, "_blank");
-            showToast("Fechamento aberto no WhatsApp!", "success");
-          }}
+          disabled={itensSessoes.length === 0}
+          onClick={handleAbrirModalFechamento}
           className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition-all flex items-center gap-1.5 shadow-2xs disabled:opacity-50 cursor-pointer whitespace-nowrap"
-          title="Disparar resumo de fechamento e dados de pagamento para o WhatsApp do paciente"
+          title="Escolher a competência e enviar resumo de fechamento no WhatsApp (sem incluir sessões agendadas)"
         >
           <Send className="w-3.5 h-3.5 text-sun" />
           <span>Enviar Fechamento no WhatsApp</span>
@@ -1417,7 +1542,7 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
                 <th className="py-2.5 px-3 min-w-[100px]">Forma</th>
                 <th className="py-2.5 px-3 min-w-[155px]">Conta / IRPF</th>
                 <th className="py-2.5 px-3 min-w-[115px]">NF / Recibo</th>
-                <th className="py-2.5 px-3 text-right min-w-[120px]">Ações</th>
+                <th className="py-2.5 px-3 text-right min-w-[145px]">Ações</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-soft/60">
@@ -1547,16 +1672,37 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
                         className={`text-[11px] font-bold px-2.5 py-0.5 rounded-lg border transition-all flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                           sessao.statusPagamento === "pago"
                             ? "bg-emerald-50 text-emerald-800 border-emerald-300"
+                            : sessao.statusAtendimento === "agendada"
+                            ? "bg-sky-50/70 text-sky-800 border-sky-200 hover:bg-sky-100/70"
+                            : isSessaoIsentaCobranca(sessao) ||
+                              sessao.statusAtendimento === "falta_sem_aviso"
+                            ? "bg-stone-100 text-stone-600 border-stone-200"
                             : "bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100"
                         }`}
-                        title="Clique para alternar entre Pago e Pendente"
+                        title={
+                          sessao.statusAtendimento === "agendada" &&
+                          sessao.statusPagamento !== "pago"
+                            ? "Sessões agendadas não são cobradas e não entram no fechamento. Clique apenas se houve pagamento antecipado."
+                            : "Clique para alternar entre Pago e Pendente"
+                        }
                       >
                         {sessao.statusPagamento === "pago" ? (
                           <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                        ) : sessao.statusAtendimento === "agendada" ? (
+                          <Clock className="w-3 h-3 text-sky-600 shrink-0" />
                         ) : (
                           <Clock className="w-3 h-3 text-amber-600 shrink-0" />
                         )}
-                        <span>{sessao.statusPagamento === "pago" ? "Pago" : "Pendente"}</span>
+                        <span>
+                          {sessao.statusPagamento === "pago"
+                            ? "Pago"
+                            : sessao.statusAtendimento === "agendada"
+                            ? "Não cobrada"
+                            : isSessaoIsentaCobranca(sessao) ||
+                              sessao.statusAtendimento === "falta_sem_aviso"
+                            ? "Isenta"
+                            : "Pendente"}
+                        </span>
                       </button>
                     </td>
 
@@ -1727,6 +1873,32 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
                               </button>
                             );
                           })()}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSessaoAnotacaoModal(sessao);
+                            setAnotacaoTextoDraft(sessao.observacoes || "");
+                          }}
+                          className={`relative p-1 rounded-lg transition-colors cursor-pointer ${
+                            sessao.observacoes && sessao.observacoes.trim()
+                              ? "bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200"
+                              : "hover:bg-warm text-forest/45 hover:text-forest"
+                          }`}
+                          title={
+                            sessao.observacoes && sessao.observacoes.trim()
+                              ? `Anotação / Peculiaridade: ${sessao.observacoes}`
+                              : `Adicionar anotação de peculiaridade para a Sessão #${sessao.numeroSessao}`
+                          }
+                        >
+                          <StickyNote className="w-3.5 h-3.5" />
+                          {sessao.observacoes && sessao.observacoes.trim() && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-500 border border-white"
+                            />
+                          )}
+                        </button>
 
                         <button
                           type="button"
@@ -3226,6 +3398,408 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
                   </>
                 )}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE ENVIO DE FECHAMENTO POR COMPETÊNCIA (WHATSAPP) */}
+      {modalFechamentoOpen && (
+        <div className="fixed inset-0 z-[70] bg-forest/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-3xl border border-emerald-200 shadow-2xl max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
+            {/* Cabeçalho */}
+            <div className="px-5 py-4 bg-gradient-to-r from-emerald-50 via-warm/30 to-emerald-50 border-b border-soft flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-700 text-white flex items-center justify-center shrink-0 shadow-2xs">
+                  <Send className="w-5 h-5 text-sun" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-serif font-bold text-base sm:text-lg text-forest truncate">
+                    Enviar Fechamento no WhatsApp
+                  </h3>
+                  <p className="text-[11px] text-forest/65 truncate">
+                    Paciente: <strong className="text-forest">{pacienteNome}</strong> · Regra: apenas sessões realizadas e faltas cobradas entram no fechamento
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalFechamentoOpen(false)}
+                className="p-2 rounded-xl hover:bg-white text-forest/60 hover:text-forest transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Corpo */}
+            <div className="p-5 overflow-y-auto space-y-4 text-xs flex-1">
+              {/* Seletor de Competência */}
+              <div className="p-3.5 rounded-2xl bg-warm/30 border border-soft space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-forest">
+                      Competência do Fechamento
+                    </label>
+                    <span className="text-[11px] text-forest/65">
+                      Escolha o mês/período que será consolidado na mensagem de cobrança.
+                    </span>
+                  </div>
+
+                  <select
+                    value={competenciaFechamento}
+                    onChange={(e) => {
+                      setCompetenciaFechamento(e.target.value);
+                      setMensagemFechamentoEditada(false);
+                    }}
+                    className="px-3 py-2 rounded-xl border border-soft bg-white font-bold text-xs text-forest focus:outline-none focus:border-emerald-600 cursor-pointer min-w-[230px]"
+                  >
+                    {mesesDisponiveis.map((m) => {
+                      const qtdCobraveisMes = itensSessoes.filter(
+                        (s) =>
+                          (s.data || "").startsWith(m) &&
+                          (s.statusAtendimento === "realizada" ||
+                            s.statusAtendimento === "falta_cobrada")
+                      ).length;
+                      return (
+                        <option key={m} value={m}>
+                          {fmtMesExtenso(m)}
+                          {m === currentMonthStr ? " • Atual" : ""} ({qtdCobraveisMes}{" "}
+                          {qtdCobraveisMes === 1 ? "cobrável" : "cobráveis"})
+                        </option>
+                      );
+                    })}
+                    <option value="todas">
+                      Todas as competências ({itensSessoes.filter((s) => s.statusAtendimento === "realizada" || s.statusAtendimento === "falta_cobrada").length} cobráveis)
+                    </option>
+                    <option value="custom">Período personalizado...</option>
+                  </select>
+                </div>
+
+                {competenciaFechamento === "custom" && (
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-soft/70">
+                    <span className="text-[11px] font-semibold text-forest/70">De:</span>
+                    <input
+                      type="date"
+                      value={customInicioFechamento}
+                      onChange={(e) => {
+                        setCustomInicioFechamento(e.target.value);
+                        setMensagemFechamentoEditada(false);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl border border-soft bg-white font-mono tabular-nums text-xs text-forest outline-none focus:border-emerald-600"
+                    />
+                    <span className="text-[11px] font-semibold text-forest/70">Até:</span>
+                    <input
+                      type="date"
+                      value={customFimFechamento}
+                      onChange={(e) => {
+                        setCustomFimFechamento(e.target.value);
+                        setMensagemFechamentoEditada(false);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl border border-soft bg-white font-mono tabular-nums text-xs text-forest outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Cards de Auditoria do Fechamento */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 tabular-nums">
+                <div className="p-3 rounded-xl bg-white border border-soft">
+                  <span className="text-[10px] font-bold uppercase text-forest/60 block">
+                    Sessões no Fechamento
+                  </span>
+                  <span className="text-base font-extrabold text-forest">
+                    {dadosFechamentoCompetencia.sessoesCobraveis.length}
+                  </span>
+                  <span className="text-[10px] text-forest/60 block">
+                    {dadosFechamentoCompetencia.realizadas} realizada(s)
+                    {dadosFechamentoCompetencia.faltasCobradas > 0
+                      ? ` · ${dadosFechamentoCompetencia.faltasCobradas} falta(s)`
+                      : ""}
+                  </span>
+                </div>
+
+                <div className="p-3 rounded-xl bg-white border border-soft">
+                  <span className="text-[10px] font-bold uppercase text-forest/60 block">
+                    Valor Total
+                  </span>
+                  <span className="text-base font-extrabold text-forest font-mono">
+                    {fmtMoeda(dadosFechamentoCompetencia.totalFechamento)}
+                  </span>
+                  <span className="text-[10px] text-emerald-700 block">
+                    Pago: {fmtMoeda(dadosFechamentoCompetencia.totalPago)}
+                  </span>
+                </div>
+
+                <div className="col-span-2 sm:col-span-1 p-3 rounded-xl bg-amber-50/70 border border-amber-200">
+                  <span className="text-[10px] font-bold uppercase text-amber-900/80 block">
+                    Pendente p/ Pagamento
+                  </span>
+                  <span
+                    className={`text-base font-extrabold font-mono ${
+                      dadosFechamentoCompetencia.totalPendente > 0
+                        ? "text-amber-800"
+                        : "text-emerald-700"
+                    }`}
+                  >
+                    {dadosFechamentoCompetencia.totalPendente > 0
+                      ? fmtMoeda(dadosFechamentoCompetencia.totalPendente)
+                      : "Quitado"}
+                  </span>
+                </div>
+              </div>
+
+              {/* Aviso explícito de exclusão de sessões Agendadas */}
+              {dadosFechamentoCompetencia.agendadasExcluidas.length > 0 && (
+                <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-950 flex items-start gap-2.5">
+                  <ShieldCheck className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                  <div className="leading-relaxed">
+                    <strong>
+                      {dadosFechamentoCompetencia.agendadasExcluidas.length} sessão(ões) agendada(s)
+                    </strong>{" "}
+                    nesta competência foram automaticamente excluídas da cobrança. Sessões com status{" "}
+                    <em>Agendada</em> não são cobradas e não entram no fechamento.
+                  </div>
+                </div>
+              )}
+
+              {dadosFechamentoCompetencia.sessoesCobraveis.length === 0 ? (
+                <div className="p-5 rounded-2xl bg-amber-50/80 border border-amber-200 text-center space-y-1.5">
+                  <AlertTriangle className="w-6 h-6 text-amber-600 mx-auto" />
+                  <p className="font-bold text-amber-950 text-xs sm:text-sm">
+                    Nenhuma sessão cobrável nesta competência
+                  </p>
+                  <p className="text-[11px] text-amber-900/80 max-w-md mx-auto">
+                    Apenas sessões marcadas como <strong>Realizada</strong> ou{" "}
+                    <strong>Falta Cobrada</strong> entram no fechamento. Escolha outra competência acima ou atualize o status na planilha.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-forest/75">
+                      Prévia da Mensagem (editável antes de enviar)
+                    </label>
+                    {mensagemFechamentoEditada && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMensagemFechamentoEditada(false);
+                          setMensagemFechamentoDraft(gerarTextoFechamentoWhatsApp());
+                        }}
+                        className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 underline cursor-pointer"
+                      >
+                        Restaurar mensagem padrão
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    rows={9}
+                    value={mensagemFechamentoDraft}
+                    onChange={(e) => {
+                      setMensagemFechamentoEditada(true);
+                      setMensagemFechamentoDraft(e.target.value);
+                    }}
+                    className="w-full p-3.5 rounded-2xl border border-soft bg-warm/15 text-xs text-forest font-sans leading-relaxed focus:outline-none focus:border-emerald-600 focus:bg-white resize-y"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Rodapé */}
+            <div className="px-5 py-3.5 bg-warm/20 border-t border-soft flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setModalFechamentoOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-forest/75 hover:text-forest hover:bg-warm border border-soft transition-colors cursor-pointer"
+              >
+                Fechar
+              </button>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={
+                    dadosFechamentoCompetencia.sessoesCobraveis.length === 0 ||
+                    !mensagemFechamentoDraft.trim()
+                  }
+                  onClick={() =>
+                    handleCopyText(
+                      mensagemFechamentoDraft,
+                      "fechamento-wpp",
+                      "Texto do fechamento"
+                    )
+                  }
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white hover:bg-warm text-forest border border-soft transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {copiedKey === "fechamento-wpp" ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-forest/70" />
+                  )}
+                  <span>Copiar Mensagem</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={
+                    dadosFechamentoCompetencia.sessoesCobraveis.length === 0 ||
+                    !mensagemFechamentoDraft.trim()
+                  }
+                  onClick={() => {
+                    const phoneClean = (pacienteTelefone || "").replace(/\D/g, "");
+                    const url = phoneClean
+                      ? `https://wa.me/55${phoneClean}?text=${encodeURIComponent(
+                          mensagemFechamentoDraft
+                        )}`
+                      : `https://wa.me/?text=${encodeURIComponent(
+                          mensagemFechamentoDraft
+                        )}`;
+                    window.open(url, "_blank");
+                    showToast("Fechamento aberto no WhatsApp!", "success");
+                    setModalFechamentoOpen(false);
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5 text-sun" />
+                  <span>Abrir no WhatsApp</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE ANOTAÇÕES / PECULIARIDADES DA SESSÃO */}
+      {sessaoAnotacaoModal && (
+        <div className="fixed inset-0 z-[70] bg-forest/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-3xl border border-amber-200 shadow-2xl max-w-lg w-full overflow-hidden animate-in zoom-in-95 duration-150">
+            <div className="px-5 py-4 bg-gradient-to-r from-amber-50/90 via-warm/30 to-amber-50/70 border-b border-soft flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-2xl bg-amber-100 border border-amber-200 text-amber-800 flex items-center justify-center shrink-0">
+                  <StickyNote className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-serif font-bold text-base text-forest truncate">
+                    Anotações · Sessão #{sessaoAnotacaoModal.numeroSessao}
+                  </h3>
+                  <p className="text-[11px] text-forest/65 font-mono tabular-nums truncate">
+                    {fmtDataBr(sessaoAnotacaoModal.data)}
+                    {sessaoAnotacaoModal.horario ? ` às ${sessaoAnotacaoModal.horario}` : ""} ·{" "}
+                    {getStatusAtendimentoLabel(sessaoAnotacaoModal.statusAtendimento)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSessaoAnotacaoModal(null)}
+                className="p-1.5 rounded-xl hover:bg-white text-forest/60 hover:text-forest transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs">
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-forest/75 mb-1.5">
+                  Peculiaridades ou observações financeiras/operacionais
+                </label>
+                <textarea
+                  rows={4}
+                  autoFocus
+                  value={anotacaoTextoDraft}
+                  onChange={(e) => setAnotacaoTextoDraft(e.target.value)}
+                  placeholder="Ex.: Pagamento realizado por familiar; reposição combinada; atendimento estendido; desconto pontual acordado; alteração excepcional de horário..."
+                  className="w-full p-3 rounded-2xl border border-soft bg-warm/15 text-xs text-forest leading-relaxed focus:outline-none focus:border-amber-500 focus:bg-white resize-y"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-forest/55 mr-1">
+                  Atalhos:
+                </span>
+                {[
+                  "Reposição combinada",
+                  "Pago por terceiro/familiar",
+                  "Acordo pontual de valor",
+                  "Mudança de horário",
+                ].map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() =>
+                      setAnotacaoTextoDraft((prev) =>
+                        prev.trim() ? `${prev.trim()} · ${tag}` : tag
+                      )
+                    }
+                    className="px-2 py-1 rounded-lg bg-warm/50 hover:bg-amber-50 text-forest/80 hover:text-amber-900 border border-soft text-[10px] font-semibold transition-colors cursor-pointer"
+                  >
+                    + {tag}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-warm/20 border-t border-soft flex items-center justify-between gap-2">
+              {anotacaoTextoDraft.trim() ? (
+                <button
+                  type="button"
+                  disabled={salvandoAnotacao}
+                  onClick={async () => {
+                    try {
+                      setSalvandoAnotacao(true);
+                      await handleUpdatePatchItem(sessaoAnotacaoModal.id, {
+                        observacoes: "",
+                      });
+                      showToast("Anotação removida da sessão.", "info");
+                      setSessaoAnotacaoModal(null);
+                    } finally {
+                      setSalvandoAnotacao(false);
+                    }
+                  }}
+                  className="px-3 py-2 rounded-xl text-xs font-semibold text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Limpar
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={salvandoAnotacao}
+                  onClick={() => setSessaoAnotacaoModal(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-forest/75 hover:text-forest hover:bg-warm border border-soft transition-colors cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={salvandoAnotacao}
+                  onClick={async () => {
+                    try {
+                      setSalvandoAnotacao(true);
+                      const textoFinal = anotacaoTextoDraft.trim();
+                      await handleUpdatePatchItem(sessaoAnotacaoModal.id, {
+                        observacoes: textoFinal,
+                      });
+                      showToast(
+                        textoFinal
+                          ? `Anotação da Sessão #${sessaoAnotacaoModal.numeroSessao} salva!`
+                          : "Anotação atualizada.",
+                        "success"
+                      );
+                      setSessaoAnotacaoModal(null);
+                    } finally {
+                      setSalvandoAnotacao(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-forest hover:bg-forest/90 text-white transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Check className="w-3.5 h-3.5 text-sun" />
+                  <span>{salvandoAnotacao ? "Salvando..." : "Salvar Anotação"}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -12608,6 +12608,9 @@ export function DashboardView({
                                             <span aria-hidden="true" className="text-forest/35">·</span>
                                             <span className="text-forest/55">
                                               Reajuste {getNomeCurtoMesReajuste((p as any).reajusteAnual.mesReajuste)}
+                                              {(p as any).reajusteAnual.anoInicioReajuste
+                                                ? `/${avExt.anoCiclo}`
+                                                : ""}
                                             </span>
                                           </>
                                         );
@@ -13357,6 +13360,9 @@ export function DashboardView({
                                       <span aria-hidden="true" className="text-forest/35">·</span>
                                       <span className="text-[11px] text-forest/55">
                                         Reajuste {getNomeCurtoMesReajuste((p as any).reajusteAnual.mesReajuste)}
+                                        {(p as any).reajusteAnual.anoInicioReajuste
+                                          ? `/${avAc.anoCiclo}`
+                                          : ""}
                                       </span>
                                     </>
                                   );

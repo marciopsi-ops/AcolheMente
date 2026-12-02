@@ -967,6 +967,9 @@ export const ProfissionalEmpresasB2BView: React.FC<ProfissionalEmpresasB2BViewPr
                                     {getNomeCurtoMesReajuste(
                                       emp.reajusteAnual.mesReajuste
                                     )}
+                                    {emp.reajusteAnual.anoInicioReajuste
+                                      ? `/${avReaj.anoCiclo}`
+                                      : ""}
                                   </span>
                                 );
                               }

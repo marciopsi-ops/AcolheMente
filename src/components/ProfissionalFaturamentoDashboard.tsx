@@ -887,7 +887,7 @@ export function ProfissionalFaturamentoDashboard({
     }\n\n`;
 
     if (pixFinal && item.totalPendente > 0) {
-      msg += `*Chave Pix para Regularização (${formatPerfilCurtoLabel(pAtivo)}):*\n${pixFinal}\n\n`;
+      msg += `*Chave Pix para Pagamento (${formatPerfilCurtoLabel(pAtivo)}):*\n${pixFinal}\n\n`;
     }
 
     msg += isEmpresa

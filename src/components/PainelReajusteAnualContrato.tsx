@@ -81,6 +81,9 @@ export const PainelReajusteAnualContrato: React.FC<
   const [mesReajuste, setMesReajuste] = useState<number>(
     config?.mesReajuste || 0
   );
+  const [anoInicioReajuste, setAnoInicioReajuste] = useState<number>(
+    config?.anoInicioReajuste || 0
+  );
   const [modalidade, setModalidade] = useState<ModalidadeReajuste>(() => {
     const inicial = config?.modalidade || "ipca";
     if (apenasIndicesOficiais && inicial !== "ipca" && inicial !== "inpc") {
@@ -105,9 +108,28 @@ export const PainelReajusteAnualContrato: React.FC<
   const [indicesBcb, setIndicesBcb] = useState<IndicesOficiaisBCB | null>(null);
   const [loadingBcb, setLoadingBcb] = useState<boolean>(false);
 
+  const anoAtualRef = new Date().getFullYear();
+  const anosDisponiveis = useMemo(() => {
+    const minAno = Math.min(
+      anoAtualRef - 1,
+      anoInicioReajuste > 0 ? anoInicioReajuste : anoAtualRef - 1,
+      config?.anoInicioReajuste || anoAtualRef - 1
+    );
+    const maxAno = Math.max(
+      anoAtualRef + 5,
+      anoInicioReajuste > 0 ? anoInicioReajuste : anoAtualRef + 5
+    );
+    const anos: number[] = [];
+    for (let y = minAno; y <= maxAno; y++) {
+      anos.push(y);
+    }
+    return anos;
+  }, [anoAtualRef, anoInicioReajuste, config?.anoInicioReajuste]);
+
   useEffect(() => {
     setAtivo(config?.ativo ?? true);
     setMesReajuste(config?.mesReajuste || 0);
+    setAnoInicioReajuste(config?.anoInicioReajuste || 0);
     const mod = config?.modalidade || "ipca";
     setModalidade(
       apenasIndicesOficiais && mod !== "ipca" && mod !== "inpc" ? "ipca" : mod
@@ -123,6 +145,7 @@ export const PainelReajusteAnualContrato: React.FC<
   }, [
     config?.ativo,
     config?.mesReajuste,
+    config?.anoInicioReajuste,
     config?.modalidade,
     config?.percentualPersonalizado,
     config?.valorFixoDireto,
@@ -164,6 +187,7 @@ export const PainelReajusteAnualContrato: React.FC<
     return {
       ativo,
       mesReajuste: mesReajuste > 0 ? mesReajuste : undefined,
+      anoInicioReajuste: anoInicioReajuste > 0 ? anoInicioReajuste : undefined,
       modalidade:
         apenasIndicesOficiais && modalidade !== "ipca" && modalidade !== "inpc"
           ? "ipca"
@@ -180,6 +204,7 @@ export const PainelReajusteAnualContrato: React.FC<
   }, [
     ativo,
     mesReajuste,
+    anoInicioReajuste,
     modalidade,
     apenasIndicesOficiais,
     percentualInput,
@@ -235,7 +260,7 @@ export const PainelReajusteAnualContrato: React.FC<
   const handleSalvarConfiguracao = async () => {
     if (ativo && (!mesReajuste || mesReajuste < 1 || mesReajuste > 12)) {
       showToast(
-        "Selecione o mês de reajuste anual do contrato (Janeiro a Dezembro).",
+        "Selecione o mês e o ano do primeiro reajuste anual do contrato.",
         "warning"
       );
       return;
@@ -248,7 +273,7 @@ export const PainelReajusteAnualContrato: React.FC<
         updatedAtIso: new Date().toISOString(),
       });
       await onSave(payload);
-      showToast("Regra de reajuste anual salva com sucesso!", "success");
+      showToast("Início e regra de reajuste anual salvos com sucesso!", "success");
     } finally {
       setSaving(false);
     }
@@ -472,10 +497,25 @@ export const PainelReajusteAnualContrato: React.FC<
             {config?.mesReajuste && config.ativo !== false ? (
               <>
                 <span className="text-forest/80 font-medium">
-                  Mês base:{" "}
-                  <strong className="text-forest">
-                    {getNomeMesReajuste(config.mesReajuste)}
-                  </strong>
+                  {config.anoInicioReajuste &&
+                  (config.ultimoAnoProcessado || 0) < config.anoInicioReajuste ? (
+                    <>
+                      1º reajuste:{" "}
+                      <strong className="text-forest">
+                        {getNomeMesReajuste(config.mesReajuste)}/{config.anoInicioReajuste}
+                      </strong>
+                    </>
+                  ) : (
+                    <>
+                      Mês base:{" "}
+                      <strong className="text-forest">
+                        {getNomeMesReajuste(config.mesReajuste)}
+                        {config.anoInicioReajuste
+                          ? ` (início ${config.anoInicioReajuste})`
+                          : ""}
+                      </strong>
+                    </>
+                  )}
                 </span>
                 <span aria-hidden="true" className="text-forest/30">
                   ·
@@ -497,7 +537,7 @@ export const PainelReajusteAnualContrato: React.FC<
               </>
             ) : (
               <span className="text-forest/60">
-                Mês de reajuste anual ainda não configurado
+                Início do reajuste anual ainda não configurado
               </span>
             )}
 
@@ -542,7 +582,7 @@ export const PainelReajusteAnualContrato: React.FC<
                 ? "Recolher"
                 : config?.mesReajuste
                 ? "Configurar / Simular"
-                : "Definir Mês de Reajuste"}
+                : "Definir Início do Reajuste"}
             </span>
             {expanded ? (
               <ChevronUp className="w-3.5 h-3.5 text-forest/60" />
@@ -628,46 +668,83 @@ export const PainelReajusteAnualContrato: React.FC<
       {expanded && (
         <div className="px-3.5 py-4 sm:px-4 bg-white border-t border-soft/80 space-y-4 text-xs">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* COLUNA 1: MÊS BASE & MODALIDADE */}
+            {/* COLUNA 1: INÍCIO DO REAJUSTE (MÊS & ANO) & MODALIDADE */}
             <div className="lg:col-span-7 space-y-3.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-forest mb-1">
-                    Mês Base do Reajuste Anual
-                  </label>
-                  <select
-                    value={mesReajuste}
-                    onChange={(e) => setMesReajuste(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-xl border border-soft bg-warm/30 text-forest font-semibold text-xs focus:outline-none focus:border-forest cursor-pointer"
-                  >
-                    <option value={0}>Selecione o mês de aniversário...</option>
-                    {MESES_NOMES.map((nome, idx) => (
-                      <option key={nome} value={idx + 1}>
-                        {String(idx + 1).padStart(2, "0")} · {nome} (lembrete em{" "}
-                        {idx === 0 ? "Dezembro" : MESES_NOMES[idx - 1]})
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                  <div className="sm:col-span-7">
+                    <label className="block text-[11px] font-bold text-forest mb-1">
+                      Mês Base do Reajuste Anual
+                    </label>
+                    <select
+                      value={mesReajuste}
+                      onChange={(e) => {
+                        const novoMes = Number(e.target.value);
+                        setMesReajuste(novoMes);
+                        if (novoMes === 0) {
+                          setAnoInicioReajuste(0);
+                        } else if (anoInicioReajuste === 0) {
+                          const hoje = new Date();
+                          const mesHoje = hoje.getMonth() + 1;
+                          const anoHoje = hoje.getFullYear();
+                          setAnoInicioReajuste(
+                            novoMes < mesHoje ? anoHoje + 1 : anoHoje
+                          );
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-xl border border-soft bg-warm/30 text-forest font-semibold text-xs focus:outline-none focus:border-forest cursor-pointer"
+                    >
+                      <option value={0}>Selecione o mês de aniversário...</option>
+                      {MESES_NOMES.map((nome, idx) => (
+                        <option key={nome} value={idx + 1}>
+                          {String(idx + 1).padStart(2, "0")} · {nome} (aviso em{" "}
+                          {idx === 0 ? "Dezembro" : MESES_NOMES[idx - 1]})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-5">
+                    <label className="block text-[11px] font-bold text-forest mb-1">
+                      Ano do 1º Reajuste
+                    </label>
+                    <select
+                      value={anoInicioReajuste}
+                      onChange={(e) =>
+                        setAnoInicioReajuste(Number(e.target.value))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-soft bg-warm/30 text-forest font-semibold text-xs focus:outline-none focus:border-forest cursor-pointer"
+                    >
+                      <option value={0}>
+                        {mesReajuste > 0
+                          ? "Automático (ciclo vigente)"
+                          : "Selecione o ano inicial..."}
                       </option>
-                    ))}
-                  </select>
+                      {anosDisponiveis.map((ano) => (
+                        <option key={ano} value={ano}>
+                          A partir de {ano}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
-                <div className="flex flex-col justify-end">
-                  <label className="flex items-center gap-2.5 px-3 py-2 rounded-xl border border-soft bg-warm/20 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={ativo}
-                      onChange={(e) => setAtivo(e.target.checked)}
-                      className="w-4 h-4 accent-emerald-700 rounded cursor-pointer"
-                    />
-                    <div className="min-w-0">
-                      <span className="font-bold text-forest block leading-tight">
-                        Lembrete 1 mês antes ativo
-                      </span>
-                      <span className="text-[11px] text-forest/60 block truncate">
-                        Alerta na esteira e na ficha financeira
-                      </span>
-                    </div>
-                  </label>
-                </div>
+                <label className="flex items-center gap-2.5 px-3 py-2 rounded-xl border border-soft bg-warm/20 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={ativo}
+                    onChange={(e) => setAtivo(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-700 rounded cursor-pointer shrink-0"
+                  />
+                  <div className="min-w-0 flex flex-wrap items-baseline gap-x-2">
+                    <span className="font-bold text-forest leading-tight">
+                      Lembrete 1 mês antes ativo
+                    </span>
+                    <span className="text-[11px] text-forest/60">
+                      Alerta na esteira e na ficha financeira apenas a partir do 1º reajuste
+                    </span>
+                  </div>
+                </label>
               </div>
 
               {/* SELETOR DE ÍNDICE OU VALOR DIRETO CONFORME GOVERNANÇA */}
@@ -912,7 +989,7 @@ export const PainelReajusteAnualContrato: React.FC<
                   className="px-3.5 py-2 rounded-xl bg-warm hover:bg-soft/70 text-forest border border-soft font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <Check className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>Salvar Mês & Regra</span>
+                  <span>Salvar Início & Regra</span>
                 </button>
               </div>
             </div>
@@ -920,12 +997,14 @@ export const PainelReajusteAnualContrato: React.FC<
             {/* COLUNA 2: RESUMO ARREDONDADO, AVISO PRÉVIO & APLICAÇÃO SEGURA */}
             <div className="lg:col-span-5 p-3.5 rounded-2xl bg-warm/30 border border-soft flex flex-col justify-between gap-3">
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-[11px] font-bold text-forest/75">
                     Simulação com Arredondamento
                   </span>
                   <span className="text-[11px] font-mono tabular-nums text-forest/65">
-                    Inteiro mais próximo
+                    {mesReajuste > 0
+                      ? `Alvo: ${getNomeMesReajuste(mesReajuste)}/${avaliacaoRascunho.anoCiclo}`
+                      : "Inteiro mais próximo"}
                   </span>
                 </div>
 

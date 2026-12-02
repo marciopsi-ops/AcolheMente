@@ -19,6 +19,7 @@ export interface HistoricoReajusteItem {
 export interface ConfigReajusteAnual {
   ativo: boolean;
   mesReajuste?: number; // 1 (Janeiro) a 12 (Dezembro)
+  anoInicioReajuste?: number; // ex: 2027 (ano do primeiro reajuste contratual)
   modalidade: ModalidadeReajuste;
   percentualPersonalizado?: number; // usado quando modalidade === "percentual"
   valorFixoDireto?: number; // usado quando modalidade === "valor_fixo" (define o novo valor diretamente em R$)
@@ -290,20 +291,38 @@ export function avaliarStatusLembreteReajuste(
       anoCiclo: dataRef.getFullYear(),
       mesReajuste: 0,
       mesAvisoPrevio: 0,
-      rotuloCurto: "Sem mês definido",
-      descricaoContextual: "Defina o mês base para ativar o lembrete anual com 30 dias de antecedência.",
+      rotuloCurto: "Sem início definido",
+      descricaoContextual:
+        "Defina o mês e o ano do primeiro reajuste para ativar o lembrete anual com 30 dias de antecedência.",
     };
   }
 
   const mesAtual = dataRef.getMonth() + 1; // 1..12
   const anoAtual = dataRef.getFullYear();
+  const anoInicio = Number(config?.anoInicioReajuste || 0);
   const mesAvisoPrevio = mesReajuste === 1 ? 12 : mesReajuste - 1;
   const nomeMesBase = getNomeMesReajuste(mesReajuste);
+  const nomeMesCurto = getNomeCurtoMesReajuste(mesReajuste);
   const nomeMesAviso = getNomeMesReajuste(mesAvisoPrevio);
 
   // Caso 1: Estamos exatamente 1 mês antes do mês de reajuste
   if (mesAtual === mesAvisoPrevio) {
     const anoCiclo = mesReajuste === 1 ? anoAtual + 1 : anoAtual;
+
+    // Se o ano inicial configurado ainda é posterior a este ciclo, não dispara alerta ainda
+    if (anoInicio > 0 && anoCiclo < anoInicio) {
+      const anoDoPrimeiroAviso = mesReajuste === 1 ? anoInicio - 1 : anoInicio;
+      return {
+        status: "em_dia",
+        precisaAcao: false,
+        anoCiclo: anoInicio,
+        mesReajuste,
+        mesAvisoPrevio,
+        rotuloCurto: `1º reajuste: ${nomeMesCurto}/${anoInicio}`,
+        descricaoContextual: `Primeiro reajuste programado para ${nomeMesBase}/${anoInicio}. Lembrete automático em ${nomeMesAviso}/${anoDoPrimeiroAviso}.`,
+      };
+    }
+
     const jaProcessado = (config.ultimoAnoProcessado || 0) >= anoCiclo;
 
     if (jaProcessado) {
@@ -332,6 +351,21 @@ export function avaliarStatusLembreteReajuste(
   // Caso 2: Estamos no próprio mês de reajuste
   if (mesAtual === mesReajuste) {
     const anoCiclo = anoAtual;
+
+    // Se o ano inicial configurado ainda é futuro, mantém em dia aguardando o primeiro ano
+    if (anoInicio > 0 && anoCiclo < anoInicio) {
+      const anoDoPrimeiroAviso = mesReajuste === 1 ? anoInicio - 1 : anoInicio;
+      return {
+        status: "em_dia",
+        precisaAcao: false,
+        anoCiclo: anoInicio,
+        mesReajuste,
+        mesAvisoPrevio,
+        rotuloCurto: `1º reajuste: ${nomeMesCurto}/${anoInicio}`,
+        descricaoContextual: `Primeiro reajuste programado para ${nomeMesBase}/${anoInicio}. Lembrete automático em ${nomeMesAviso}/${anoDoPrimeiroAviso}.`,
+      };
+    }
+
     const jaProcessado = (config.ultimoAnoProcessado || 0) >= anoCiclo;
 
     if (jaProcessado) {
@@ -357,9 +391,19 @@ export function avaliarStatusLembreteReajuste(
     };
   }
 
-  // Demais meses do ano: verifica qual é o próximo ciclo
-  const proximoAnoCiclo = mesAtual > mesReajuste ? anoAtual + 1 : anoAtual;
-  const jaProcessadoAtual = (config.ultimoAnoProcessado || 0) >= anoAtual;
+  // Demais meses do ano: verifica qual é o próximo ciclo respeitando anoInicioReajuste
+  const naturalProximoAno = mesAtual > mesReajuste ? anoAtual + 1 : anoAtual;
+  const proximoAnoCiclo =
+    anoInicio > 0 ? Math.max(naturalProximoAno, anoInicio) : naturalProximoAno;
+  const anoDoProximoAviso =
+    mesReajuste === 1 ? proximoAnoCiclo - 1 : proximoAnoCiclo;
+  const jaProcessadoAtual =
+    (config.ultimoAnoProcessado || 0) >= anoAtual &&
+    (!anoInicio || anoAtual >= anoInicio);
+  const aguardandoPrimeiroCiclo =
+    anoInicio > 0 &&
+    proximoAnoCiclo === anoInicio &&
+    (config.ultimoAnoProcessado || 0) < anoInicio;
 
   return {
     status: jaProcessadoAtual && mesAtual > mesReajuste ? "processado_no_ciclo" : "em_dia",
@@ -367,8 +411,12 @@ export function avaliarStatusLembreteReajuste(
     anoCiclo: proximoAnoCiclo,
     mesReajuste,
     mesAvisoPrevio,
-    rotuloCurto: `Mês base: ${nomeMesBase}`,
-    descricaoContextual: `Próximo lembrete automático em ${nomeMesAviso} para vigência em ${nomeMesBase}/${proximoAnoCiclo}.`,
+    rotuloCurto: aguardandoPrimeiroCiclo
+      ? `1º reajuste: ${nomeMesCurto}/${proximoAnoCiclo}`
+      : `Mês base: ${nomeMesBase}`,
+    descricaoContextual: aguardandoPrimeiroCiclo
+      ? `Primeiro reajuste programado para ${nomeMesBase}/${proximoAnoCiclo}. Lembrete automático em ${nomeMesAviso}/${anoDoProximoAviso}.`
+      : `Próximo lembrete automático em ${nomeMesAviso}/${anoDoProximoAviso} para vigência em ${nomeMesBase}/${proximoAnoCiclo}.`,
   };
 }
 
