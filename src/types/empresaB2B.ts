@@ -1,4 +1,5 @@
 import type { ConfigReajusteAnual } from "../utils/reajusteAnual";
+import type { FechamentoEnviadoRegistro } from "../utils/fechamentoMensal";
 
 export type StatusEmpresaB2B =
   | "ativa_recorrente"
@@ -94,6 +95,7 @@ export interface EmpresaClienteB2B {
   registrosBordo?: RegistroBordoEmpresaB2B[];
   propostaContrato?: PropostaContratoB2B;
   reajusteAnual?: ConfigReajusteAnual;
+  fechamentosEnviados?: Record<string, FechamentoEnviadoRegistro>;
   observacoesGerais?: string;
   createdAt?: any;
   updatedAt?: any;

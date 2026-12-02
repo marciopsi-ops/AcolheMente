@@ -249,6 +249,7 @@ service cloud.firestore {
                'registrosBordo',
                'propostaContrato',
                'reajusteAnual',
+               'fechamentosEnviados',
                'observacoesGerais',
                'createdAt',
                'updatedAt'
@@ -280,6 +281,7 @@ service cloud.firestore {
              (!('registrosBordo' in data) || (data.registrosBordo is list && data.registrosBordo.size() <= 500)) &&
              (!('propostaContrato' in data) || (data.propostaContrato is map && data.propostaContrato.keys().size() <= 20)) &&
              (!('reajusteAnual' in data) || (data.reajusteAnual is map && data.reajusteAnual.keys().size() <= 15)) &&
+             (!('fechamentosEnviados' in data) || (data.fechamentosEnviados is map && data.fechamentosEnviados.keys().size() <= 120)) &&
              (!('observacoesGerais' in data) || (data.observacoesGerais is string && data.observacoesGerais.size() <= 5000));
     }
 
@@ -325,6 +327,7 @@ service cloud.firestore {
                          'registrosBordo',
                          'propostaContrato',
                          'reajusteAnual',
+                         'fechamentosEnviados',
                          'observacoesGerais',
                          'updatedAt'
                        ]);

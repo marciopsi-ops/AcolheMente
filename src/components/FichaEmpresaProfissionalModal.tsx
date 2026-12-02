@@ -60,6 +60,14 @@ import {
 } from "../types/faturamento";
 import { PerfisFaturamentoManagerModal } from "./PerfisFaturamentoManagerModal";
 import { formatCnpj, isValidCnpj, getCnpjValidationError } from "../utils/formatters";
+import {
+  FechamentoEnviadoRegistro,
+  avaliarStatusEnvioFechamento,
+  avaliarStatusEnvioMultiCompetencia,
+  isValidCompetenciaMes,
+  sanitizeFechamentosEnviadosMap,
+} from "../utils/fechamentoMensal";
+import type { SessaoFaturamentoItem } from "./PacienteFaturamentoSpreadsheet";
 
 interface FichaEmpresaProfissionalModalProps {
   empresa: EmpresaClienteB2B;
@@ -645,6 +653,88 @@ export const FichaEmpresaProfissionalModal: React.FC<FichaEmpresaProfissionalMod
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
+  };
+
+  const servicosParaAvaliacaoEnvio = useMemo<SessaoFaturamentoItem[]>(() => {
+    return servicos
+      .filter((s) => s.statusExecucao !== "cancelado")
+      .map((s) => ({
+        id: s.id,
+        numeroSessao: s.numeroItem || 1,
+        data: s.data || "",
+        horario: s.horario,
+        modalidade: s.modalidade || "online",
+        statusAtendimento: "realizada" as const,
+        valor: Number(s.valor) || 0,
+        statusPagamento: s.statusPagamento || "pendente",
+      }));
+  }, [servicos]);
+
+  const statusEnvioB2B = useMemo(() => {
+    const mapa = sanitizeFechamentosEnviadosMap(currentEmpresa.fechamentosEnviados);
+    if (isValidCompetenciaMes(filtroPeriodo)) {
+      return avaliarStatusEnvioFechamento({
+        competencia: filtroPeriodo,
+        fechamentosEnviados: mapa,
+        qtdSessoesCobraveis: metricas.qtdAtivos,
+        totalFaturado: metricas.totalGeral,
+        totalPendente: metricas.totalPendente,
+      });
+    }
+    return avaliarStatusEnvioMultiCompetencia({
+      sessoesCobraveis: servicosParaAvaliacaoEnvio,
+      fechamentosEnviados: mapa,
+    });
+  }, [
+    currentEmpresa.fechamentosEnviados,
+    filtroPeriodo,
+    metricas.qtdAtivos,
+    metricas.totalGeral,
+    metricas.totalPendente,
+    servicosParaAvaliacaoEnvio,
+  ]);
+
+  const registrarEnvioFechamentoB2B = async (
+    canal: "whatsapp" | "manual",
+    compAlvo?: string
+  ) => {
+    const comp = isValidCompetenciaMes(compAlvo)
+      ? compAlvo
+      : isValidCompetenciaMes(filtroPeriodo)
+      ? filtroPeriodo
+      : currentMonthStr;
+    const itensComp = servicos.filter(
+      (s) => s.statusExecucao !== "cancelado" && (s.data || "").startsWith(comp)
+    );
+    const totalComp = itensComp.reduce((acc, s) => acc + (Number(s.valor) || 0), 0);
+    const pendComp = itensComp.reduce(
+      (acc, s) => acc + (s.statusPagamento === "pago" ? 0 : Number(s.valor) || 0),
+      0
+    );
+    const atuais = sanitizeFechamentosEnviadosMap(currentEmpresa.fechamentosEnviados);
+    const novos: Record<string, FechamentoEnviadoRegistro> = {
+      ...atuais,
+      [comp]: {
+        competencia: comp,
+        enviadoEmIso: new Date().toISOString(),
+        canal,
+        origem: "ficha",
+        qtdSessoes: itensComp.length,
+        valorTotal: totalComp,
+        valorPendente: pendComp,
+      },
+    };
+    await handlePatchFields({ fechamentosEnviados: novos }, true);
+  };
+
+  const removerEnvioFechamentoB2B = async (comp: string) => {
+    if (!isValidCompetenciaMes(comp)) return;
+    const atuais = sanitizeFechamentosEnviadosMap(currentEmpresa.fechamentosEnviados);
+    if (!atuais[comp]) return;
+    const novos = { ...atuais };
+    delete novos[comp];
+    await handlePatchFields({ fechamentosEnviados: novos }, true);
+    showToast(`Marcação de envio removida para ${fmtMesExtenso(comp)}.`, "info");
   };
 
   const gerarTextoFechamentoWhatsAppB2B = () => {
@@ -1672,15 +1762,67 @@ ${
                 </button>
               </div>
 
-              <button
-                type="button"
-                disabled={servicosFiltrados.length === 0}
-                onClick={() => openWhatsApp(gerarTextoFechamentoWhatsAppB2B())}
-                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Send className="w-3.5 h-3.5 text-sun" />
-                <span>Enviar Fechamento ao Financeiro (WhatsApp)</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                {statusEnvioB2B.status !== "neutro" && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const alvo =
+                        statusEnvioB2B.competenciaAlvo ||
+                        (isValidCompetenciaMes(filtroPeriodo)
+                          ? filtroPeriodo
+                          : currentMonthStr);
+                      if (statusEnvioB2B.registro) {
+                        await removerEnvioFechamentoB2B(alvo);
+                      } else {
+                        await registrarEnvioFechamentoB2B("manual", alvo);
+                        showToast(
+                          `Fechamento de ${fmtMesExtenso(alvo)} marcado como enviado!`,
+                          "success"
+                        );
+                      }
+                    }}
+                    title={statusEnvioB2B.tooltip}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                      statusEnvioB2B.status === "enviado"
+                        ? "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                        : statusEnvioB2B.status === "desatualizado"
+                        ? "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"
+                        : "bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100"
+                    }`}
+                  >
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                        statusEnvioB2B.status === "enviado"
+                          ? "bg-emerald-500"
+                          : statusEnvioB2B.status === "desatualizado"
+                          ? "bg-amber-500"
+                          : "bg-rose-500 animate-pulse"
+                      }`}
+                    />
+                    <span>{statusEnvioB2B.labelCurto}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={servicosFiltrados.length === 0}
+                  onClick={async () => {
+                    openWhatsApp(gerarTextoFechamentoWhatsAppB2B());
+                    if (isValidCompetenciaMes(filtroPeriodo)) {
+                      await registrarEnvioFechamentoB2B("whatsapp", filtroPeriodo);
+                      showToast(
+                        "Fechamento aberto no WhatsApp e sinalizado como enviado!",
+                        "success"
+                      );
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Send className="w-3.5 h-3.5 text-sun" />
+                  <span>Enviar Fechamento ao Financeiro (WhatsApp)</span>
+                </button>
+              </div>
             </div>
 
             {/* Grade / Planilha em Linhas */}

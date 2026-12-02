@@ -40,6 +40,15 @@ import { db } from "../lib/firebase";
 import { PerfisFaturamentoManagerModal } from "./PerfisFaturamentoManagerModal";
 import { PainelReajusteAnualContrato } from "./PainelReajusteAnualContrato";
 import type { ConfigReajusteAnual } from "../utils/reajusteAnual";
+import {
+  FechamentoEnviadoRegistro,
+  avaliarStatusEnvioFechamento,
+  avaliarStatusEnvioMultiCompetencia,
+  formatDataHoraBrIso,
+  formatOrigemCanalFechamento,
+  isValidCompetenciaMes,
+  sanitizeFechamentosEnviadosMap,
+} from "../utils/fechamentoMensal";
 
 export interface SessaoFaturamentoItem {
   id: string;
@@ -168,6 +177,10 @@ export interface PacienteFaturamentoSpreadsheetProps {
       sessoesJaAtualizadasNaPlanilha?: boolean;
     }
   ) => Promise<void> | void;
+  fechamentosEnviados?: Record<string, FechamentoEnviadoRegistro>;
+  onSaveFechamentosEnviados?: (
+    novos: Record<string, FechamentoEnviadoRegistro>
+  ) => Promise<void> | void;
 }
 
 export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreadsheetProps> = ({
@@ -196,6 +209,8 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
   apenasIndicesOficiaisReajuste = false,
   origemContratoLabel,
   onSaveReajusteAnual,
+  fechamentosEnviados,
+  onSaveFechamentosEnviados,
 }) => {
   const parseValorNumerico = (v: any): number => {
     if (!v) return 100;
@@ -227,12 +242,19 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
   const [dataFimCustom, setDataFimCustom] = useState<string>("");
 
   const [itensSessoes, setItensSessoes] = useState<SessaoFaturamentoItem[]>(sessoes || []);
+  const [localFechamentosEnviados, setLocalFechamentosEnviados] = useState<
+    Record<string, FechamentoEnviadoRegistro>
+  >(() => sanitizeFechamentosEnviadosMap(fechamentosEnviados));
 
   useEffect(() => {
     if (Array.isArray(sessoes)) {
       setItensSessoes(sessoes);
     }
   }, [sessoes]);
+
+  useEffect(() => {
+    setLocalFechamentosEnviados(sanitizeFechamentosEnviadosMap(fechamentosEnviados));
+  }, [fechamentosEnviados]);
 
   const [sessaoParaExcluir, setSessaoParaExcluir] = useState<SessaoFaturamentoItem | null>(null);
   const [isExcluindo, setIsExcluindo] = useState<boolean>(false);
@@ -1012,6 +1034,98 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
     perfilResolvidoPaciente,
   ]);
 
+  const statusFechamentoToolbar = useMemo(() => {
+    if (isValidCompetenciaMes(filtroPeriodo)) {
+      const cobraveisMes = sessoesFiltradas.filter((s) => isSessaoCobravel(s));
+      const totalFaturadoMes = cobraveisMes.reduce(
+        (acc, s) => acc + (Number(s.valor) || 0),
+        0
+      );
+      const totalPendenteMes = cobraveisMes.reduce(
+        (acc, s) => acc + (s.statusPagamento === "pago" ? 0 : Number(s.valor) || 0),
+        0
+      );
+      return avaliarStatusEnvioFechamento({
+        competencia: filtroPeriodo,
+        fechamentosEnviados: localFechamentosEnviados,
+        qtdSessoesCobraveis: cobraveisMes.length,
+        totalFaturado: totalFaturadoMes,
+        totalPendente: totalPendenteMes,
+      });
+    }
+    if (filtroPeriodo === "todas") {
+      return avaliarStatusEnvioMultiCompetencia({
+        sessoesCobraveis: itensSessoes.filter((s) => isSessaoCobravel(s)),
+        fechamentosEnviados: localFechamentosEnviados,
+      });
+    }
+    return null;
+  }, [filtroPeriodo, sessoesFiltradas, itensSessoes, localFechamentosEnviados]);
+
+  const statusFechamentoModal = useMemo(() => {
+    if (!isValidCompetenciaMes(competenciaFechamento)) return null;
+    return avaliarStatusEnvioFechamento({
+      competencia: competenciaFechamento,
+      fechamentosEnviados: localFechamentosEnviados,
+      qtdSessoesCobraveis: dadosFechamentoCompetencia.sessoesCobraveis.length,
+      totalFaturado: dadosFechamentoCompetencia.totalFechamento,
+      totalPendente: dadosFechamentoCompetencia.totalPendente,
+    });
+  }, [competenciaFechamento, localFechamentosEnviados, dadosFechamentoCompetencia]);
+
+  const handleRegistrarFechamentoCompetencia = async (
+    comp: string,
+    canal: "whatsapp" | "copiado" | "manual"
+  ) => {
+    if (!isValidCompetenciaMes(comp)) return;
+    const cobraveisComp = itensSessoes.filter(
+      (s) => (s.data || "").startsWith(comp) && isSessaoCobravel(s)
+    );
+    const totalFaturadoComp = cobraveisComp.reduce(
+      (acc, s) => acc + (Number(s.valor) || 0),
+      0
+    );
+    const totalPendenteComp = cobraveisComp.reduce(
+      (acc, s) => acc + (s.statusPagamento === "pago" ? 0 : Number(s.valor) || 0),
+      0
+    );
+
+    const novoReg: FechamentoEnviadoRegistro = {
+      competencia: comp,
+      enviadoEmIso: new Date().toISOString(),
+      canal,
+      origem: "ficha",
+      qtdSessoes: cobraveisComp.length,
+      valorTotal: totalFaturadoComp,
+      valorPendente: totalPendenteComp,
+    };
+
+    const atualizados = {
+      ...localFechamentosEnviados,
+      [comp]: novoReg,
+    };
+    setLocalFechamentosEnviados(atualizados);
+    try {
+      await onSaveFechamentosEnviados?.(atualizados);
+    } catch (err) {
+      console.error("Erro ao salvar status de fechamento enviado:", err);
+    }
+  };
+
+  const handleRemoverFechamentoCompetencia = async (comp: string) => {
+    if (!isValidCompetenciaMes(comp) || !localFechamentosEnviados[comp]) return;
+    const atualizados = { ...localFechamentosEnviados };
+    delete atualizados[comp];
+    setLocalFechamentosEnviados(atualizados);
+    try {
+      await onSaveFechamentosEnviados?.(atualizados);
+      showToast(`Marcação de envio removida para ${fmtMesExtenso(comp)}.`, "info");
+    } catch (err) {
+      console.error("Erro ao remover status de fechamento:", err);
+      showToast("Erro ao atualizar status de envio.", "error");
+    }
+  };
+
   const handleAbrirModalFechamento = () => {
     let compSugerida = filtroPeriodo;
     if (filtroPeriodo === "todas") {
@@ -1506,16 +1620,44 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
           </button>
         </div>
 
-        <button
-          type="button"
-          disabled={itensSessoes.length === 0}
-          onClick={handleAbrirModalFechamento}
-          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition-all flex items-center gap-1.5 shadow-2xs disabled:opacity-50 cursor-pointer whitespace-nowrap"
-          title="Escolher a competência e enviar resumo de fechamento no WhatsApp (sem incluir sessões agendadas)"
-        >
-          <Send className="w-3.5 h-3.5 text-sun" />
-          <span>Enviar Fechamento no WhatsApp</span>
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          {statusFechamentoToolbar && statusFechamentoToolbar.status !== "neutro" && (
+            <button
+              type="button"
+              onClick={handleAbrirModalFechamento}
+              title={statusFechamentoToolbar.tooltip}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                statusFechamentoToolbar.status === "enviado"
+                  ? "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                  : statusFechamentoToolbar.status === "desatualizado"
+                  ? "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"
+                  : "bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100"
+              }`}
+            >
+              <span
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                  statusFechamentoToolbar.status === "enviado"
+                    ? "bg-emerald-500"
+                    : statusFechamentoToolbar.status === "desatualizado"
+                    ? "bg-amber-500"
+                    : "bg-rose-500 animate-pulse"
+                }`}
+              />
+              <span>{statusFechamentoToolbar.labelCurto}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={itensSessoes.length === 0}
+            onClick={handleAbrirModalFechamento}
+            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition-all flex items-center gap-1.5 shadow-2xs disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            title="Escolher a competência e enviar resumo de fechamento no WhatsApp (sem incluir sessões agendadas)"
+          >
+            <Send className="w-3.5 h-3.5 text-sun" />
+            <span>Enviar Fechamento no WhatsApp</span>
+          </button>
+        </div>
       </div>
 
       {/* 4. TABELA / SPREADSHEET DE SESSÕES */}
@@ -3499,6 +3641,82 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
                     />
                   </div>
                 )}
+
+                {statusFechamentoModal && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border text-[11px] ${
+                      statusFechamentoModal.status === "enviado"
+                        ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                        : statusFechamentoModal.status === "desatualizado"
+                        ? "bg-amber-50 border-amber-200 text-amber-900"
+                        : statusFechamentoModal.status === "pendente_envio"
+                        ? "bg-rose-50 border-rose-200 text-rose-900"
+                        : "bg-white border-soft text-forest/75"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                          statusFechamentoModal.status === "enviado"
+                            ? "bg-emerald-500"
+                            : statusFechamentoModal.status === "desatualizado"
+                            ? "bg-amber-500"
+                            : statusFechamentoModal.status === "pendente_envio"
+                            ? "bg-rose-500"
+                            : "bg-stone-300"
+                        }`}
+                      />
+                      <span className="truncate">
+                        {statusFechamentoModal.registro ? (
+                          <>
+                            <strong>Enviado</strong> em{" "}
+                            {formatDataHoraBrIso(statusFechamentoModal.registro.enviadoEmIso)} (
+                            {formatOrigemCanalFechamento(statusFechamentoModal.registro)})
+                            {statusFechamentoModal.status === "desatualizado" &&
+                              " · Valores alterados após o envio"}
+                          </>
+                        ) : statusFechamentoModal.status === "pendente_envio" ? (
+                          <strong>Envio pendente para esta competência</strong>
+                        ) : (
+                          <span>
+                            Fechamento ainda não registrado como enviado (alerta ativa a partir do dia 25).
+                          </span>
+                        )}
+                      </span>
+                    </div>
+
+                    {statusFechamentoModal.registro ? (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoverFechamentoCompetencia(competenciaFechamento)}
+                        className="font-bold underline hover:opacity-80 cursor-pointer shrink-0"
+                      >
+                        Desmarcar envio
+                      </button>
+                    ) : (
+                      dadosFechamentoCompetencia.sessoesCobraveis.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await handleRegistrarFechamentoCompetencia(
+                              competenciaFechamento,
+                              "manual"
+                            );
+                            showToast(
+                              `Fechamento de ${fmtMesExtenso(
+                                competenciaFechamento
+                              )} marcado como enviado!`,
+                              "success"
+                            );
+                          }}
+                          className="font-bold text-emerald-800 underline hover:text-emerald-950 cursor-pointer shrink-0"
+                        >
+                          Já enviei (marcar verde)
+                        </button>
+                      )
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Cards de Auditoria do Fechamento */}
@@ -3645,7 +3863,7 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
                     dadosFechamentoCompetencia.sessoesCobraveis.length === 0 ||
                     !mensagemFechamentoDraft.trim()
                   }
-                  onClick={() => {
+                  onClick={async () => {
                     const phoneClean = (pacienteTelefone || "").replace(/\D/g, "");
                     const url = phoneClean
                       ? `https://wa.me/55${phoneClean}?text=${encodeURIComponent(
@@ -3655,7 +3873,13 @@ export const PacienteFaturamentoSpreadsheet: React.FC<PacienteFaturamentoSpreads
                           mensagemFechamentoDraft
                         )}`;
                     window.open(url, "_blank");
-                    showToast("Fechamento aberto no WhatsApp!", "success");
+                    if (isValidCompetenciaMes(competenciaFechamento)) {
+                      await handleRegistrarFechamentoCompetencia(
+                        competenciaFechamento,
+                        "whatsapp"
+                      );
+                    }
+                    showToast("Fechamento aberto no WhatsApp e sinalizado como enviado!", "success");
                     setModalFechamentoOpen(false);
                   }}
                   className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"

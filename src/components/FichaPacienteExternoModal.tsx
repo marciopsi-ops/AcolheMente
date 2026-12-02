@@ -3156,6 +3156,10 @@ export function FichaPacienteExternoModal({
                 apenasIndicesOficiaisReajuste={apenasIndicesOficiaisReajuste}
                 origemContratoLabel={origemContratoReajusteLabel}
                 onSaveReajusteAnual={handleSaveReajustePaciente}
+                fechamentosEnviados={currentPaciente.fechamentosEnviados}
+                onSaveFechamentosEnviados={async (novos) => {
+                  await handlePatchFields({ fechamentosEnviados: novos }, true);
+                }}
               />
             </div>
           </div>

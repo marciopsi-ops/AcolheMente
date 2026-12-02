@@ -19641,6 +19641,11 @@ export function DashboardView({
                       : "Triagem Acessível"
                   }
                   onSaveReajusteAnual={handleSaveReajusteSelectedCard}
+                  fechamentosEnviados={(selectedCard as any).fechamentosEnviados}
+                  onSaveFechamentosEnviados={async (novos) => {
+                    (selectedCard as any).fechamentosEnviados = novos;
+                    await handleUpdateAcolhimentoProperty(selectedCard.id, "fechamentosEnviados", novos);
+                  }}
                 />
                 )}
               </div>
@@ -20680,6 +20685,11 @@ export function DashboardView({
                     : "Triagem Acessível"
                 }
                 onSaveReajusteAnual={handleSaveReajusteSelectedCard}
+                fechamentosEnviados={(selectedCard as any).fechamentosEnviados}
+                onSaveFechamentosEnviados={async (novos) => {
+                  (selectedCard as any).fechamentosEnviados = novos;
+                  await handleUpdateAcolhimentoProperty(selectedCard.id, "fechamentosEnviados", novos);
+                }}
               />
             </div>
           </div>

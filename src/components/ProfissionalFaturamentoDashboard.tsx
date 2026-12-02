@@ -26,6 +26,8 @@ import {
   UserX,
   RotateCcw,
   XCircle,
+  Send,
+  Check,
 } from "lucide-react";
 import {
   collection,
@@ -57,6 +59,16 @@ import {
   filterExpensesByCriteria,
   resolveExpenseSector,
 } from "./ProfissionalDespesasDashboard";
+import {
+  FechamentoEnviadoRegistro,
+  avaliarStatusEnvioFechamento,
+  avaliarStatusEnvioMultiCompetencia,
+  formatCompetenciaCurta,
+  formatDataHoraBrIso,
+  formatOrigemCanalFechamento,
+  isValidCompetenciaMes,
+  sanitizeFechamentosEnviadosMap,
+} from "../utils/fechamentoMensal";
 
 export interface ItemPacienteFinanceiro {
   id: string;
@@ -145,15 +157,24 @@ export function ProfissionalFaturamentoDashboard({
   const [filtroStatusFiscal, setFiltroStatusFiscal] = useState<
     "todos" | "pendente" | "emitido"
   >("todos");
+  const [filtroFechamento, setFiltroFechamento] = useState<
+    "todos" | "nao_enviado" | "pendente_envio" | "enviado"
+  >("todos");
   const [buscaPaciente, setBuscaPaciente] = useState<string>("");
   const [ordemColuna, setOrdemColuna] = useState<"nome" | "total" | "pendente" | "sessoes">(
     "total"
   );
   const [ordemDirecao, setOrdemDirecao] = useState<"asc" | "desc">("desc");
   const [salvandoBadgeKey, setSalvandoBadgeKey] = useState<string | null>(null);
+  const [salvandoFechamentoKey, setSalvandoFechamentoKey] = useState<string | null>(null);
   const [itemConfirmacaoQuitacaoKey, setItemConfirmacaoQuitacaoKey] = useState<string | null>(
     null
   );
+  const [modalStatusEnvio, setModalStatusEnvio] = useState<{
+    itemKey: string;
+    competencia: string;
+    modo: "gerenciar" | "selecionar_mes_wpp";
+  } | null>(null);
   const [agendamentosProfissional, setAgendamentosProfissional] = useState<any[]>([]);
 
   useEffect(() => {
@@ -589,6 +610,25 @@ export function ProfissionalFaturamentoDashboard({
         (s) => !isSessaoCobravel(s) && s.statusAtendimento !== "agendada"
       ).length;
 
+      const fechamentosEnviados = sanitizeFechamentosEnviadosMap(
+        paciente.rawObject?.fechamentosEnviados
+      );
+      const statusEnvioInfo =
+        competenciaSelecionada === "todas"
+          ? avaliarStatusEnvioMultiCompetencia({
+              sessoesCobraveis: sessoesValidas,
+              fechamentosEnviados,
+              dataRef: hoje,
+            })
+          : avaliarStatusEnvioFechamento({
+              competencia: competenciaSelecionada,
+              fechamentosEnviados,
+              qtdSessoesCobraveis: sessoesValidas.length,
+              totalFaturado: totalFaturadoPaciente,
+              totalPendente: totalPendentePaciente,
+              dataRef: hoje,
+            });
+
       return {
         ...paciente,
         perfilResolvido: perfilPadraoFicha,
@@ -611,6 +651,8 @@ export function ProfissionalFaturamentoDashboard({
         fiscalDispensadosCount,
         statusFiscalGeral,
         tipoDocFiscal,
+        fechamentosEnviados,
+        statusEnvioInfo,
         statusGeral:
           sessoesValidas.length === 0
             ? "sem_sessao"
@@ -683,8 +725,34 @@ export function ProfissionalFaturamentoDashboard({
         return false;
       }
 
+      if (
+        filtroFechamento === "nao_enviado" &&
+        item.statusEnvioInfo.status !== "pendente_envio" &&
+        item.statusEnvioInfo.status !== "desatualizado"
+      ) {
+        return false;
+      }
+      if (
+        filtroFechamento === "pendente_envio" &&
+        item.statusEnvioInfo.status !== "pendente_envio"
+      ) {
+        return false;
+      }
+      if (
+        filtroFechamento === "enviado" &&
+        item.statusEnvioInfo.status !== "enviado"
+      ) {
+        return false;
+      }
+
       return true;
     });
+
+    const totalPendentesEnvio = linhas.filter(
+      (l) =>
+        l.statusEnvioInfo.status === "pendente_envio" ||
+        l.statusEnvioInfo.status === "desatualizado"
+    ).length;
 
     let totalGeralFaturado = 0;
     let totalGeralPago = 0;
@@ -802,6 +870,7 @@ export function ProfissionalFaturamentoDashboard({
       margemLiquidaEscopo,
       custosB2BPorEmpresa,
       linhas: linhasFiltradas,
+      totalPendentesEnvio,
       totalPacientesComSessoes: linhasFiltradas.filter((l) => l.qtdSessoesPeriodo > 0)
         .length,
     };
@@ -815,6 +884,7 @@ export function ProfissionalFaturamentoDashboard({
     filtroPerfilEmissao,
     filtroStatusPagamento,
     filtroStatusFiscal,
+    filtroFechamento,
     buscaPaciente,
     ordemColuna,
     ordemDirecao,
@@ -828,6 +898,19 @@ export function ProfissionalFaturamentoDashboard({
       ) || null
     );
   }, [itemConfirmacaoQuitacaoKey, dadosConsolidados.linhas]);
+
+  const itemModalStatusEnvio = useMemo(() => {
+    if (!modalStatusEnvio) return null;
+    return (
+      dadosConsolidados.linhas.find(
+        (l) => `${l.origemTipo}:${l.id}` === modalStatusEnvio.itemKey
+      ) ||
+      todosItensPacientes.find(
+        (l) => `${l.origemTipo}:${l.id}` === modalStatusEnvio.itemKey
+      ) ||
+      null
+    );
+  }, [modalStatusEnvio, dadosConsolidados.linhas, todosItensPacientes]);
 
   React.useEffect(() => {
     if (onReceitaBrutaChange) {
@@ -847,16 +930,193 @@ export function ProfissionalFaturamentoDashboard({
     }
   };
 
-  const handleDispararCobrancaWhatsApp = (item: any) => {
+  const getCollectionForItem = (item: any) =>
+    item.origemTipo === "empresa_b2b"
+      ? "empresas_profissional"
+      : item.origemTipo === "corporativo"
+      ? "triagem_corporativa"
+      : item.origemTipo === "externo"
+      ? "pacientes"
+      : "acolhimentos";
+
+  const calcularResumoCompetenciaItem = (item: any, comp: string) => {
+    const sessoesFichaComp = (item.sessoes || []).filter(
+      (s: SessaoFaturamentoItem) => (s.data || "").startsWith(comp)
+    );
+    const idsNaFicha = new Set(sessoesFichaComp.map((s: SessaoFaturamentoItem) => s.id));
+    const chavesDataHoraFicha = new Set(
+      sessoesFichaComp.map((s: SessaoFaturamentoItem) => `${s.data}|${s.horario || ""}`)
+    );
+    const statusAgendaMap: Record<string, SessaoFaturamentoItem["statusAtendimento"]> = {
+      agendada: "agendada",
+      realizada: "realizada",
+      falta_cobrada: "falta_cobrada",
+      remarcada: "desmarcada_antecedencia",
+      cancelada: "cancelada_sem_cobranca",
+    };
+    const extrasAgendaComp: SessaoFaturamentoItem[] =
+      item.origemTipo === "empresa_b2b"
+        ? []
+        : agendamentosProfissional
+            .filter((ag) => {
+              if (!ag || ag.pacienteId !== item.id) return false;
+              if (!ag.data || !ag.data.startsWith(comp)) return false;
+              if (idsNaFicha.has(ag.id)) return false;
+              if (chavesDataHoraFicha.has(`${ag.data}|${ag.horario || ""}`)) return false;
+              return true;
+            })
+            .map((ag, idx) => ({
+              id: ag.id,
+              numeroSessao: sessoesFichaComp.length + idx + 1,
+              data: ag.data || "",
+              horario: ag.horario || "",
+              modalidade: ag.modalidade === "presencial" ? "presencial" : "online",
+              statusAtendimento: statusAgendaMap[ag.status] || "agendada",
+              valor: Number(ag.valor ?? item.valorSessaoPadrao ?? 100),
+              statusPagamento: "pendente",
+              observacoes: ag.observacoes,
+            }));
+
+    const cobraveis = [...sessoesFichaComp, ...extrasAgendaComp].filter((s) =>
+      isSessaoCobravel(s)
+    );
+    const realizadasCount = cobraveis.filter(
+      (s) => s.statusAtendimento === "realizada"
+    ).length;
+    const faltasCobradasCount = cobraveis.filter(
+      (s) => s.statusAtendimento === "falta_cobrada"
+    ).length;
+    let totalFaturado = 0;
+    let totalPago = 0;
+    cobraveis.forEach((s) => {
+      const val = Number(s.valor) || 0;
+      totalFaturado += val;
+      if (s.statusPagamento === "pago") totalPago += val;
+    });
+    const totalPendente = Math.max(0, totalFaturado - totalPago);
+    return {
+      qtdSessoes: cobraveis.length,
+      realizadasCount,
+      faltasCobradasCount,
+      totalFaturado,
+      totalPago,
+      totalPendente,
+    };
+  };
+
+  const persistirFechamentosEnviadosLinha = async (
+    item: any,
+    novosFechamentos: Record<string, FechamentoEnviadoRegistro>
+  ) => {
+    const key = `${item.origemTipo}:${item.id}`;
+    setSalvandoFechamentoKey(key);
+    try {
+      const col = getCollectionForItem(item);
+      if (onLocalSyncItem) {
+        onLocalSyncItem(item.origemTipo, item.id, {
+          fechamentosEnviados: novosFechamentos,
+        });
+      }
+      await updateDoc(doc(db, col, item.id), {
+        fechamentosEnviados: novosFechamentos,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.error("Erro ao salvar registro de fechamento enviado:", err);
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `${getCollectionForItem(item)}/${item.id}`);
+      } catch {}
+      showToast("Erro ao registrar status de envio do fechamento.", "error");
+      throw err;
+    } finally {
+      setSalvandoFechamentoKey(null);
+    }
+  };
+
+  const registrarEnvioFechamentoItem = async (
+    item: any,
+    comp: string,
+    canal: "whatsapp" | "manual"
+  ) => {
+    if (!isValidCompetenciaMes(comp)) return;
+    const resumo = calcularResumoCompetenciaItem(item, comp);
+    const atuais = sanitizeFechamentosEnviadosMap(
+      item.rawObject?.fechamentosEnviados || item.fechamentosEnviados
+    );
+    const novos: Record<string, FechamentoEnviadoRegistro> = {
+      ...atuais,
+      [comp]: {
+        competencia: comp,
+        enviadoEmIso: new Date().toISOString(),
+        canal,
+        origem: "dashboard",
+        qtdSessoes: resumo.qtdSessoes,
+        valorTotal: resumo.totalFaturado,
+        valorPendente: resumo.totalPendente,
+      },
+    };
+    await persistirFechamentosEnviadosLinha(item, novos);
+  };
+
+  const removerEnvioFechamentoItem = async (item: any, comp: string) => {
+    if (!isValidCompetenciaMes(comp)) return;
+    const atuais = sanitizeFechamentosEnviadosMap(
+      item.rawObject?.fechamentosEnviados || item.fechamentosEnviados
+    );
+    if (!atuais[comp]) return;
+    const novos = { ...atuais };
+    delete novos[comp];
+    await persistirFechamentosEnviadosLinha(item, novos);
+    showToast(
+      `Marcação de envio removida para ${item.nome} (${formatCompetenciaCurta(comp)}).`,
+      "info"
+    );
+  };
+
+  const handleDispararCobrancaWhatsApp = async (item: any, compExplicita?: string) => {
+    const compAlvo =
+      compExplicita && isValidCompetenciaMes(compExplicita)
+        ? compExplicita
+        : isValidCompetenciaMes(competenciaSelecionada)
+        ? competenciaSelecionada
+        : null;
+
+    if (!compAlvo) {
+      const compSugerida =
+        item.statusEnvioInfo?.competenciaAlvo &&
+        isValidCompetenciaMes(item.statusEnvioInfo.competenciaAlvo)
+          ? item.statusEnvioInfo.competenciaAlvo
+          : mesAtualStr;
+      setModalStatusEnvio({
+        itemKey: `${item.origemTipo}:${item.id}`,
+        competencia: compSugerida,
+        modo: "selecionar_mes_wpp",
+      });
+      return;
+    }
+
+    const resumoComp =
+      compAlvo === competenciaSelecionada
+        ? {
+            qtdSessoes: item.qtdSessoesPeriodo,
+            realizadasCount: item.realizadasCount,
+            faltasCobradasCount: item.faltasCobradasCount,
+            totalFaturado: item.totalFaturado,
+            totalPago: item.totalPago,
+            totalPendente: item.totalPendente,
+          }
+        : calcularResumoCompetenciaItem(item, compAlvo);
+
     const telClean = (item.telefone || "").replace(/\D/g, "");
     const isEmpresa = item.origemTipo === "empresa_b2b";
     const destinatario = isEmpresa ? item.nome : item.nome.split(" ")[0];
-    const periodoTxt =
-      competenciaSelecionada === "todas"
-        ? "período geral"
-        : fmtMesExtenso(competenciaSelecionada);
+    const periodoTxt = fmtMesExtenso(compAlvo);
 
-    const pAtivo: PerfilFaturamentoItem = item.perfilResolvido;
+    const pAtivo: PerfilFaturamentoItem = item.perfilResolvido || resolvePerfilFaturamentoAtivo(
+      listaPerfis,
+      item.perfilFaturamentoId,
+      item.perfilFaturamento
+    );
     const pixFinal =
       pAtivo?.via === "PJ"
         ? pAtivo.chavePixPJ || dadosPJ?.chavePixPJ || chavePix
@@ -871,22 +1131,22 @@ export function ProfissionalFaturamentoDashboard({
     msg += `• *${
       isEmpresa
         ? "Serviços / Entregas"
-        : item.faltasCobradasCount > 0
+        : resumoComp.faltasCobradasCount > 0
         ? "Sessões Cobradas"
         : "Sessões Realizadas"
-    }:* ${item.qtdSessoesPeriodo}${
-      !isEmpresa && item.faltasCobradasCount > 0
-        ? ` (${item.realizadasCount} realizada(s) + ${item.faltasCobradasCount} falta(s) cobrada(s))`
+    }:* ${resumoComp.qtdSessoes}${
+      !isEmpresa && resumoComp.faltasCobradasCount > 0
+        ? ` (${resumoComp.realizadasCount} realizada(s) + ${resumoComp.faltasCobradasCount} falta(s) cobrada(s))`
         : ""
     }\n`;
-    msg += `• *Valor Total:* ${fmtMoeda(item.totalFaturado)}\n`;
+    msg += `• *Valor Total:* ${fmtMoeda(resumoComp.totalFaturado)}\n`;
     msg += `• *Status:* ${
-      item.totalPendente <= 0
+      resumoComp.totalPendente <= 0
         ? "Totalmente Quitado"
-        : `Pendente: ${fmtMoeda(item.totalPendente)}`
+        : `Pendente: ${fmtMoeda(resumoComp.totalPendente)}`
     }\n\n`;
 
-    if (pixFinal && item.totalPendente > 0) {
+    if (pixFinal && resumoComp.totalPendente > 0) {
       msg += `*Chave Pix para Pagamento (${formatPerfilCurtoLabel(pAtivo)}):*\n${pixFinal}\n\n`;
     }
 
@@ -903,7 +1163,15 @@ export function ProfissionalFaturamentoDashboard({
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
 
     window.open(url, "_blank");
-    showToast("Mensagem de fechamento aberta no WhatsApp!", "success");
+    try {
+      await registrarEnvioFechamentoItem(item, compAlvo, "whatsapp");
+      showToast(
+        `Fechamento de ${formatCompetenciaCurta(compAlvo)} aberto no WhatsApp e sinalizado como enviado!`,
+        "success"
+      );
+    } catch {
+      showToast("Mensagem aberta no WhatsApp!", "info");
+    }
   };
 
   const sanitizeRecordObj = <T extends Record<string, any>>(obj: T): T =>
@@ -1367,6 +1635,22 @@ export function ProfissionalFaturamentoDashboard({
                 <option value="emitido">NF / Recibo Emitido</option>
               </select>
             </div>
+
+            <div className="flex items-center gap-1.5 bg-warm/30 px-2.5 py-1.5 rounded-xl border border-soft text-xs h-9">
+              <span className="text-[10px] font-bold text-forest/60 uppercase whitespace-nowrap">
+                Fechamento:
+              </span>
+              <select
+                value={filtroFechamento}
+                onChange={(e) => setFiltroFechamento(e.target.value as any)}
+                className="bg-transparent font-medium text-xs text-forest outline-none cursor-pointer"
+              >
+                <option value="todos">Todos</option>
+                <option value="nao_enviado">Não Enviados (Pend. / Alterado)</option>
+                <option value="pendente_envio">Pendente (Dia 25+)</option>
+                <option value="enviado">Já Enviados</option>
+              </select>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
@@ -1567,16 +1851,61 @@ export function ProfissionalFaturamentoDashboard({
 
       {/* 3. TABELA CONSOLIDADA DE FECHAMENTO (PACIENTES + EMPRESAS B2B) */}
       <div className="bg-white rounded-3xl border border-soft shadow-sm overflow-hidden">
-        <div className="px-4 py-3 bg-gradient-to-r from-stone-50 via-warm/20 to-stone-50 border-b border-soft flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+        <div className="px-4 py-3 bg-gradient-to-r from-stone-50 via-warm/20 to-stone-50 border-b border-soft flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-wrap">
             <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
             <h3 className="font-bold text-xs uppercase tracking-wider text-forest">
               Planilha Consolidada por Paciente / Empresa ({dadosConsolidados.linhas.length})
             </h3>
+            {dadosConsolidados.totalPendentesEnvio > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setFiltroFechamento((prev) =>
+                    prev === "nao_enviado" ? "todos" : "nao_enviado"
+                  )
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                  filtroFechamento === "nao_enviado"
+                    ? "bg-rose-600 text-white border-rose-700"
+                    : "bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100"
+                }`}
+                title="Filtrar pacientes/empresas com fechamento pendente de envio"
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    filtroFechamento === "nao_enviado" ? "bg-white" : "bg-rose-500 animate-pulse"
+                  }`}
+                />
+                <span>
+                  {dadosConsolidados.totalPendentesEnvio} fechamento(s) não enviado(s)
+                </span>
+              </button>
+            )}
           </div>
-          <span className="text-[11px] text-forest/60 hidden sm:inline">
-            Toque nos selos de Pagamento ou NF / Recibo para alternar sem abrir a ficha
-          </span>
+
+          <div className="flex items-center gap-3 flex-wrap text-[11px] text-forest/65">
+            <div className="flex items-center gap-2.5">
+              <span className="inline-flex items-center gap-1" title="Fechamento enviado para a competência">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" />
+                <span>Enviado</span>
+              </span>
+              <span className="inline-flex items-center gap-1" title="Sessões ou valores alterados após o envio">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" />
+                <span>Reenviar</span>
+              </span>
+              <span className="inline-flex items-center gap-1" title="Envio pendente a partir do dia 25 de cada mês ou de meses anteriores">
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" />
+                <span>Pend. (dia 25+)</span>
+              </span>
+            </div>
+            <span className="text-forest/30 hidden md:inline" aria-hidden="true">
+              |
+            </span>
+            <span className="hidden md:inline">
+              Toque nos selos de Pagamento, Fiscal ou na bolinha de envio
+            </span>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -1624,7 +1953,7 @@ export function ProfissionalFaturamentoDashboard({
                 </th>
                 <th className="py-2.5 px-3 text-center min-w-[105px]">Pagamento</th>
                 <th className="py-2.5 px-3 text-center min-w-[120px]">NF / Recibo</th>
-                <th className="py-2.5 px-3 text-right min-w-[95px]">Ações</th>
+                <th className="py-2.5 px-3 text-right min-w-[115px]">Ações</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-soft/60">
@@ -1896,6 +2225,38 @@ export function ProfissionalFaturamentoDashboard({
                         <div className="flex items-center justify-end gap-1">
                           <button
                             type="button"
+                            disabled={
+                              salvandoFechamentoKey === `${item.origemTipo}:${item.id}`
+                            }
+                            onClick={() => {
+                              const compAlvo = isValidCompetenciaMes(competenciaSelecionada)
+                                ? competenciaSelecionada
+                                : item.statusEnvioInfo?.competenciaAlvo || mesAtualStr;
+                              setModalStatusEnvio({
+                                itemKey: `${item.origemTipo}:${item.id}`,
+                                competencia: compAlvo,
+                                modo: "gerenciar",
+                              });
+                            }}
+                            className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-warm transition-colors cursor-pointer border border-soft/60 shrink-0 disabled:opacity-50"
+                            title={item.statusEnvioInfo?.tooltip || "Status de envio do fechamento"}
+                            aria-label={item.statusEnvioInfo?.tooltip || "Status de envio do fechamento"}
+                          >
+                            <span
+                              className={`rounded-full transition-all ${
+                                item.statusEnvioInfo?.status === "enviado"
+                                  ? "w-3 h-3 bg-emerald-500 ring-2 ring-emerald-200"
+                                  : item.statusEnvioInfo?.status === "desatualizado"
+                                  ? "w-3 h-3 bg-amber-500 ring-2 ring-amber-200"
+                                  : item.statusEnvioInfo?.status === "pendente_envio"
+                                  ? "w-3 h-3 bg-rose-500 ring-2 ring-rose-200 animate-pulse"
+                                  : "w-2.5 h-2.5 bg-stone-200 border border-stone-300"
+                              }`}
+                            />
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => handleAbrirFichaItem(item)}
                             className="p-1.5 text-forest/70 hover:text-forest hover:bg-warm rounded-lg transition-colors cursor-pointer border border-soft/60"
                             title="Abrir Ficha de Bordo detalhada"
@@ -1906,8 +2267,12 @@ export function ProfissionalFaturamentoDashboard({
                           <button
                             type="button"
                             onClick={() => handleDispararCobrancaWhatsApp(item)}
-                            className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer border border-emerald-200/60"
-                            title="Enviar fechamento e dados de pagamento no WhatsApp"
+                            className={`p-1.5 rounded-lg transition-colors cursor-pointer border ${
+                              item.statusEnvioInfo?.status === "enviado"
+                                ? "text-emerald-800 bg-emerald-50/80 hover:bg-emerald-100 border-emerald-200"
+                                : "text-emerald-700 hover:bg-emerald-50 border-emerald-200/60"
+                            }`}
+                            title="Enviar fechamento e dados de pagamento no WhatsApp (sinaliza bolinha verde)"
                           >
                             <MessageCircle className="w-3.5 h-3.5" />
                           </button>
@@ -2263,6 +2628,195 @@ export function ProfissionalFaturamentoDashboard({
           </div>
         </div>
       )}
+
+      {/* MODAL DE GERENCIAMENTO DO STATUS DE ENVIO DO FECHAMENTO (BOLINHA VERDE / VERMELHA) */}
+      {modalStatusEnvio && itemModalStatusEnvio && (() => {
+        const compModal = isValidCompetenciaMes(modalStatusEnvio.competencia)
+          ? modalStatusEnvio.competencia
+          : mesAtualStr;
+        const resumoComp = calcularResumoCompetenciaItem(itemModalStatusEnvio, compModal);
+        const fechamentosMap = sanitizeFechamentosEnviadosMap(
+          itemModalStatusEnvio.rawObject?.fechamentosEnviados
+        );
+        const avalComp = avaliarStatusEnvioFechamento({
+          competencia: compModal,
+          fechamentosEnviados: fechamentosMap,
+          qtdSessoesCobraveis: resumoComp.qtdSessoes,
+          totalFaturado: resumoComp.totalFaturado,
+          totalPendente: resumoComp.totalPendente,
+          dataRef: hoje,
+        });
+        const isSalvando =
+          salvandoFechamentoKey ===
+          `${itemModalStatusEnvio.origemTipo}:${itemModalStatusEnvio.id}`;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in"
+            onClick={() => setModalStatusEnvio(null)}
+          >
+            <div
+              className="bg-white w-full max-w-md rounded-2xl border border-soft shadow-2xl overflow-hidden flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 bg-warm/50 border-b border-soft flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="font-bold font-serif text-forest text-base truncate">
+                    {modalStatusEnvio.modo === "selecionar_mes_wpp"
+                      ? "Escolher Competência para Envio"
+                      : "Sinalização de Fechamento Mensal"}
+                  </h3>
+                  <p className="text-xs text-forest/70 truncate mt-0.5">
+                    {itemModalStatusEnvio.nome}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalStatusEnvio(null)}
+                  className="w-8 h-8 rounded-lg hover:bg-soft/60 flex items-center justify-center text-forest/60 hover:text-forest transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 text-xs">
+                <div className="space-y-1.5">
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-forest/65">
+                    Competência (Mês de Referência)
+                  </label>
+                  <select
+                    value={compModal}
+                    onChange={(e) =>
+                      setModalStatusEnvio((prev) =>
+                        prev ? { ...prev, competencia: e.target.value } : prev
+                      )
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-soft bg-warm/20 font-bold text-xs text-forest outline-none focus:border-emerald-600 cursor-pointer"
+                  >
+                    {mesesDisponiveis.map((m) => (
+                      <option key={m} value={m}>
+                        {fmtMesExtenso(m)} {m === mesAtualStr ? "· Atual" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div
+                  className={`p-3.5 rounded-xl border space-y-1.5 ${
+                    avalComp.status === "enviado"
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-950"
+                      : avalComp.status === "desatualizado"
+                      ? "bg-amber-50 border-amber-200 text-amber-950"
+                      : avalComp.status === "pendente_envio"
+                      ? "bg-rose-50 border-rose-200 text-rose-950"
+                      : "bg-warm/30 border-soft text-forest"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-bold">
+                    <span
+                      className={`w-3 h-3 rounded-full shrink-0 ${
+                        avalComp.status === "enviado"
+                          ? "bg-emerald-500"
+                          : avalComp.status === "desatualizado"
+                          ? "bg-amber-500"
+                          : avalComp.status === "pendente_envio"
+                          ? "bg-rose-500"
+                          : "bg-stone-300"
+                      }`}
+                    />
+                    <span>{avalComp.labelCurto}</span>
+                  </div>
+                  <p className="text-[11px] opacity-90 leading-relaxed">
+                    {avalComp.registro ? (
+                      <>
+                        Registrado em{" "}
+                        <strong>{formatDataHoraBrIso(avalComp.registro.enviadoEmIso)}</strong> via{" "}
+                        <strong>{formatOrigemCanalFechamento(avalComp.registro)}</strong>.
+                        {avalComp.status === "desatualizado" &&
+                          " Valores ou sessões desta competência mudaram após o envio."}
+                      </>
+                    ) : (
+                      avalComp.tooltip
+                    )}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-center">
+                  <div className="p-2.5 rounded-xl border border-soft bg-white">
+                    <span className="font-sans text-[10px] text-forest/60 block">
+                      Itens Cobráveis
+                    </span>
+                    <strong className="text-sm text-forest">{resumoComp.qtdSessoes}</strong>
+                  </div>
+                  <div className="p-2.5 rounded-xl border border-soft bg-white">
+                    <span className="font-sans text-[10px] text-forest/60 block">Total Mês</span>
+                    <strong className="text-sm text-forest">
+                      {fmtMoeda(resumoComp.totalFaturado)}
+                    </strong>
+                  </div>
+                  <div className="p-2.5 rounded-xl border border-amber-200 bg-amber-50/50">
+                    <span className="font-sans text-[10px] text-amber-900/75 block">Pendente</span>
+                    <strong className="text-sm text-amber-800">
+                      {fmtMoeda(resumoComp.totalPendente)}
+                    </strong>
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-5 py-3.5 bg-warm/40 border-t border-soft flex flex-wrap items-center justify-between gap-2">
+                {avalComp.registro ? (
+                  <button
+                    type="button"
+                    disabled={isSalvando}
+                    onClick={async () => {
+                      await removerEnvioFechamentoItem(itemModalStatusEnvio, compModal);
+                      setModalStatusEnvio(null);
+                    }}
+                    className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    Desmarcar Envio
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isSalvando}
+                    onClick={async () => {
+                      await registrarEnvioFechamentoItem(
+                        itemModalStatusEnvio,
+                        compModal,
+                        "manual"
+                      );
+                      showToast(
+                        `Fechamento de ${formatCompetenciaCurta(compModal)} marcado como enviado!`,
+                        "success"
+                      );
+                      setModalStatusEnvio(null);
+                    }}
+                    className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Marcar Enviado (Verde)</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isSalvando || resumoComp.qtdSessoes === 0}
+                  onClick={async () => {
+                    const alvo = itemModalStatusEnvio;
+                    setModalStatusEnvio(null);
+                    await handleDispararCobrancaWhatsApp(alvo, compModal);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5 text-sun" />
+                  <span>Enviar no WhatsApp</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
