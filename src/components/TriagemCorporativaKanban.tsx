@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Building2,
   User,
@@ -35,6 +35,9 @@ import {
   Edit3,
   CreditCard,
   Mail,
+  Compass,
+  Archive,
+  CheckCheck,
 } from "lucide-react";
 import {
   collection,
@@ -46,7 +49,16 @@ import {
   serverTimestamp,
 } from "firebase/firestore";
 import { db } from "../lib/firebase";
-import { FichaBordoCorporativa, StatusFichaCorporativa } from "../types/corporativo";
+import {
+  FichaBordoCorporativa,
+  StatusFichaCorporativa,
+  BeneficioAcessoItem,
+  DEFAULT_SERVICOS_CORPORATIVOS,
+  getTimestampMillis,
+  isAcessoTriagemInicial,
+  resolveStatusTriagemAcesso,
+  StatusTriagemAcesso,
+} from "../types/corporativo";
 import { FichaPacienteExternoModal } from "./FichaPacienteExternoModal";
 import {
   normalizePerfisFaturamento,
@@ -73,9 +85,18 @@ export const TriagemCorporativaKanban: React.FC<TriagemCorporativaKanbanProps> =
 }) => {
   const [fichas, setFichas] = useState<FichaBordoCorporativa[]>([]);
   const [loading, setLoading] = useState(true);
+  const [acessos, setAcessos] = useState<BeneficioAcessoItem[]>([]);
+  const [loadingAcessos, setLoadingAcessos] = useState(false);
 
-  // Subabas do Corporativo: Solicitação de Serviço -> Atendimento -> Desfechos (Altas / Interrupções)
-  const [modoKanban, setModoKanban] = useState<"solicitacoes" | "atendimento" | "desfechos">("atendimento");
+  // Subabas do Corporativo: Atendimento -> Solicitação de Serviço -> Triagens / Visitas (Gestão) -> Desfechos
+  const [modoKanban, setModoKanban] = useState<"solicitacoes" | "atendimento" | "triagens" | "desfechos">("atendimento");
+  const [filtroTriagemModo, setFiltroTriagemModo] = useState<"pendentes" | "todos">("pendentes");
+  const userChangedTabRef = useRef(false);
+
+  const handleSelectModoKanban = (nextModo: "solicitacoes" | "atendimento" | "triagens" | "desfechos") => {
+    userChangedTabRef.current = true;
+    setModoKanban(nextModo);
+  };
 
   // Filtros
   const [busca, setBusca] = useState("");
@@ -112,6 +133,8 @@ export const TriagemCorporativaKanban: React.FC<TriagemCorporativaKanbanProps> =
     setTimeout(() => setToastMessage(null), 3500);
   };
 
+  const isProfissional = currentRole === "profissional";
+
   // Carregar fichas de triagem corporativa em tempo real
   useEffect(() => {
     setLoading(true);
@@ -138,12 +161,50 @@ export const TriagemCorporativaKanban: React.FC<TriagemCorporativaKanbanProps> =
     return () => unsubscribe();
   }, []);
 
-  const isProfissional = currentRole === "profissional";
+  // Carregar triagens iniciais / visitas na vitrine (apenas para Gestão e Triagem — nunca exposto a profissionais)
+  useEffect(() => {
+    if (isProfissional) {
+      setAcessos([]);
+      setLoadingAcessos(false);
+      return;
+    }
+    setLoadingAcessos(true);
+    const q = query(collection(db, "beneficio_acessos"), orderBy("createdAt", "desc"));
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const items: BeneficioAcessoItem[] = [];
+        snapshot.forEach((docSnap) => {
+          items.push({
+            id: docSnap.id,
+            ...(docSnap.data() as Omit<BeneficioAcessoItem, "id">),
+          });
+        });
+        setAcessos(items);
+        setLoadingAcessos(false);
+      },
+      (err) => {
+        console.error("Erro ao carregar acessos de triagem corporativa:", err);
+        setLoadingAcessos(false);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [isProfissional]);
 
   // Lista única de empresas e profissionais para filtros (somente necessária para master/triagem)
   const empresasList = useMemo(() => {
-    return Array.from(new Set(fichas.map((f) => f.empresaNome).filter(Boolean)));
-  }, [fichas]);
+    const names = new Set<string>();
+    fichas.forEach((f) => {
+      if (f.empresaNome) names.add(f.empresaNome);
+    });
+    if (!isProfissional) {
+      acessos.forEach((a) => {
+        if (a.empresaNome) names.add(a.empresaNome);
+      });
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  }, [fichas, acessos, isProfissional]);
 
   const profissionaisList = useMemo(() => {
     return Array.from(new Set(fichas.map((f) => f.profissionalNome).filter(Boolean)));
@@ -161,7 +222,7 @@ export const TriagemCorporativaKanban: React.FC<TriagemCorporativaKanbanProps> =
       (f as any).perfilFaturamento || currentUserProfile?.faturamentoPadrao || "PF"
     );
 
-  // Filtragem
+  // Filtragem de fichas formais (triagem_corporativa)
   const fichasFiltradas = fichas.filter((f) => {
     // Para profissionais, SÓ podem aparecer os pacientes que chamaram esse profissional pelo WhatsApp
     if (isProfissional) {
@@ -228,6 +289,65 @@ export const TriagemCorporativaKanban: React.FC<TriagemCorporativaKanbanProps> =
   const pacientesAtivos = fichasFiltradas.filter((f) => f.status === "paciente");
   const altas = fichasFiltradas.filter((f) => f.status === "alta");
   const interrupcoes = fichasFiltradas.filter((f) => f.status === "interrupcao");
+
+  // Triagens iniciais / visitas na vitrine (Gestão e Triagem)
+  const triagensIniciaisComStatus = useMemo(() => {
+    if (isProfissional) return [] as Array<BeneficioAcessoItem & { _statusTriagem: StatusTriagemAcesso }>;
+    const filtradas = acessos
+      .filter(isAcessoTriagemInicial)
+      .filter((a) => {
+        const buscaLower = busca.trim().toLowerCase();
+        const matchBusca =
+          !buscaLower ||
+          a.colaboradorNome?.toLowerCase().includes(buscaLower) ||
+          a.empresaNome?.toLowerCase().includes(buscaLower) ||
+          a.dependenteInfo?.toLowerCase().includes(buscaLower) ||
+          a.temaPrincipal?.toLowerCase().includes(buscaLower) ||
+          a.outrasDemandasTexto?.toLowerCase().includes(buscaLower) ||
+          (Array.isArray(a.temas) && a.temas.some((t) => t.toLowerCase().includes(buscaLower)));
+        const matchEmpresa = filtroEmpresa === "todas" || a.empresaNome === filtroEmpresa;
+        return matchBusca && matchEmpresa;
+      })
+      .map((a) => ({
+        ...a,
+        _statusTriagem: resolveStatusTriagemAcesso(a, fichas, acessos),
+      }));
+
+    filtradas.sort((a, b) => {
+      if (sortOrder === "alfabetica") {
+        return (a.colaboradorNome || "").toLowerCase().localeCompare((b.colaboradorNome || "").toLowerCase(), "pt-BR");
+      }
+      const timeA = getTimestampMillis(a.createdAt);
+      const timeB = getTimestampMillis(b.createdAt);
+      if (sortOrder === "recent") return timeB - timeA;
+      return timeA - timeB;
+    });
+
+    return filtradas;
+  }, [isProfissional, acessos, fichas, busca, filtroEmpresa, sortOrder]);
+
+  const triagensPendentes = useMemo(
+    () => triagensIniciaisComStatus.filter((t) => t._statusTriagem === "aguardando" || t._statusTriagem === "contatado"),
+    [triagensIniciaisComStatus]
+  );
+
+  const triagensAguardandoContato = useMemo(
+    () => triagensIniciaisComStatus.filter((t) => t._statusTriagem === "aguardando"),
+    [triagensIniciaisComStatus]
+  );
+
+  const triagensExibidas =
+    filtroTriagemModo === "todos" ? triagensIniciaisComStatus : triagensPendentes;
+
+  // Subaba padrão inteligente ao carregar os dados iniciais (sem sobrescrever escolha manual)
+  useEffect(() => {
+    if (loading || loadingAcessos || userChangedTabRef.current) return;
+    if (solicitacoes.length > 0) {
+      setModoKanban("solicitacoes");
+    } else if (!isProfissional && triagensPendentes.length > 0 && pacientesAtivos.length === 0) {
+      setModoKanban("triagens");
+    }
+  }, [loading, loadingAcessos, isProfissional, solicitacoes.length, triagensPendentes.length, pacientesAtivos.length]);
 
   // Ação: Aceitar Ficha de Bordo (Mover de Solicitação de Serviço para Paciente)
   const handleAceitarFicha = async (ficha: FichaBordoCorporativa) => {
@@ -381,6 +501,49 @@ export const TriagemCorporativaKanban: React.FC<TriagemCorporativaKanbanProps> =
     window.open(`https://wa.me/${fullNumber}?text=${msg}`, "_blank");
   };
 
+  // Ação Gestão/Triagem: Atualizar status de uma triagem inicial (beneficio_acessos)
+  const handleAtualizarStatusAcesso = async (
+    acesso: BeneficioAcessoItem,
+    novoStatus: "contatado" | "arquivado" | ""
+  ) => {
+    setSavingAction(true);
+    try {
+      const autorNome =
+        currentUserProfile?.nome || currentUserProfile?.name || "Equipe de Triagem";
+      await updateDoc(doc(db, "beneficio_acessos", acesso.id), {
+        atendimentoTriagemStatus: novoStatus || null,
+        atendimentoTriagemAtualizadoEm: serverTimestamp(),
+        atendimentoTriagemPor: autorNome,
+      });
+      if (novoStatus === "contatado") {
+        showToast(`Contato com ${acesso.colaboradorNome || "colaborador"} registrado.`);
+      } else if (novoStatus === "arquivado") {
+        showToast(`Registro de ${acesso.colaboradorNome || "colaborador"} arquivado.`);
+      } else {
+        showToast(`Registro de ${acesso.colaboradorNome || "colaborador"} reaberto como pendente.`);
+      }
+    } catch (err) {
+      console.error("Erro ao atualizar status da triagem inicial:", err);
+      showToast("Não foi possível atualizar o registro.");
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const handleWhatsAppAcesso = (acesso: BeneficioAcessoItem) => {
+    const fullNumber = formatWhatsAppPhone(acesso.colaboradorWhatsapp || "");
+    if (!fullNumber) {
+      showToast("WhatsApp do colaborador não informado.");
+      return;
+    }
+    const nome = acesso.colaboradorNome || "Colaborador(a)";
+    const emp = acesso.empresaNome || "sua empresa";
+    const msg = encodeURIComponent(
+      `Olá, ${nome}! Tudo bem?\n\nAqui é da equipe de Triagem e Acolhimento do Projeto AcolheMente. Vimos que você iniciou sua triagem pelo benefício corporativo da *${emp}* e gostaríamos de saber se precisa de ajuda para escolher um psicólogo ou agendar seu atendimento com sigilo absoluto.`
+    );
+    window.open(`https://wa.me/${fullNumber}?text=${msg}`, "_blank");
+  };
+
   return (
     <div className="space-y-6">
       {/* Toast Notification */}
@@ -416,11 +579,11 @@ export const TriagemCorporativaKanban: React.FC<TriagemCorporativaKanbanProps> =
       </div>
 
       {/* CARDS ENXUTOS E MINIMALISTAS - ESTILO AGENDA */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      <div className={`grid grid-cols-2 ${!isProfissional ? "sm:grid-cols-3 lg:grid-cols-5" : "sm:grid-cols-4"} gap-2`}>
         {/* Em Atendimento (Ativos) */}
         <button
           type="button"
-          onClick={() => setModoKanban("atendimento")}
+          onClick={() => handleSelectModoKanban("atendimento")}
           className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
             modoKanban === "atendimento"
               ? "bg-emerald-50/80 border-emerald-300 ring-2 ring-emerald-600/20 shadow-xs"
@@ -447,7 +610,7 @@ export const TriagemCorporativaKanban: React.FC<TriagemCorporativaKanbanProps> =
         {/* Solicitações de Serviço */}
         <button
           type="button"
-          onClick={() => setModoKanban("solicitacoes")}
+          onClick={() => handleSelectModoKanban("solicitacoes")}
           className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
             modoKanban === "solicitacoes"
               ? "bg-amber-50/80 border-amber-300 ring-2 ring-amber-600/20 shadow-xs"
@@ -471,10 +634,41 @@ export const TriagemCorporativaKanban: React.FC<TriagemCorporativaKanbanProps> =
           </div>
         </button>
 
+        {/* Triagens / Visitas na Vitrine (Somente Gestão/Triagem) */}
+        {!isProfissional && (
+          <button
+            type="button"
+            onClick={() => handleSelectModoKanban("triagens")}
+            className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
+              modoKanban === "triagens"
+                ? "bg-sky-50/80 border-sky-300 ring-2 ring-sky-600/20 shadow-xs"
+                : "bg-white border-soft hover:border-sky-200 shadow-2xs"
+            }`}
+            title="Ver colaboradores que concluíram a triagem inicial e acessaram a vitrine"
+          >
+            <div className="min-w-0">
+              <span className="text-[10px] font-semibold text-sky-800 uppercase tracking-wider block truncate">
+                Triagens / Visitas
+              </span>
+              <div className="flex items-baseline gap-1 mt-0.5">
+                <span className="text-base sm:text-lg font-bold text-sky-800 leading-tight block tabular-nums">
+                  {triagensPendentes.length}
+                </span>
+                <span className="text-[10px] text-sky-700/70 font-medium truncate">
+                  {triagensAguardandoContato.length > 0 ? "na vitrine" : "pendentes"}
+                </span>
+              </div>
+            </div>
+            <div className="w-7 h-7 rounded-lg bg-sky-100/80 flex items-center justify-center shrink-0">
+              <Compass className="w-3.5 h-3.5 text-sky-700" />
+            </div>
+          </button>
+        )}
+
         {/* Altas / Interrupções */}
         <button
           type="button"
-          onClick={() => setModoKanban("desfechos")}
+          onClick={() => handleSelectModoKanban("desfechos")}
           className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
             modoKanban === "desfechos"
               ? "bg-purple-50/80 border-purple-300 ring-2 ring-purple-600/20 shadow-xs"
@@ -506,7 +700,14 @@ export const TriagemCorporativaKanban: React.FC<TriagemCorporativaKanbanProps> =
             </span>
             <div className="flex items-baseline gap-1 mt-0.5">
               <span className="text-base sm:text-lg font-bold text-forest leading-tight block tabular-nums">
-                {new Set(fichasFiltradas.map((f) => f.empresaNome).filter(Boolean)).size}
+                {
+                  new Set([
+                    ...fichasFiltradas.map((f) => f.empresaNome).filter(Boolean),
+                    ...(!isProfissional
+                      ? triagensIniciaisComStatus.map((t) => t.empresaNome).filter(Boolean)
+                      : []),
+                  ]).size
+                }
               </span>
               <span className="text-[10px] text-forest/60 font-medium">vinculadas</span>
             </div>
@@ -745,7 +946,7 @@ export const TriagemCorporativaKanban: React.FC<TriagemCorporativaKanbanProps> =
               {solicitacoes.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setModoKanban("solicitacoes")}
+                  onClick={() => handleSelectModoKanban("solicitacoes")}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 mt-1 rounded-xl bg-amber-100 hover:bg-amber-200/80 text-amber-900 text-xs font-bold transition-colors cursor-pointer"
                 >
                   <Clock className="w-3.5 h-3.5" />
@@ -783,6 +984,267 @@ export const TriagemCorporativaKanban: React.FC<TriagemCorporativaKanbanProps> =
                     }
                     saving={savingAction}
                   />
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : modoKanban === "triagens" && !isProfissional ? (
+        <div className="w-full bg-warm/40 rounded-3xl p-4 sm:p-6 border border-soft space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-soft">
+            <div>
+              <h3 className="font-bold font-serif text-forest text-base sm:text-lg flex items-center gap-2">
+                <span>Triagens & Acessos Corporativos</span>
+                <span className="text-[10px] font-bold uppercase tracking-wider bg-sky-100 text-sky-900 px-2 py-0.5 rounded-full border border-sky-200">
+                  Exclusivo Gestão / Triagem
+                </span>
+              </h3>
+              <p className="text-xs text-forest/65 mt-0.5">
+                Colaboradores que validaram o convênio e concluíram a triagem de motivação (NR-1). Acompanhe quem ainda está na vitrine sem escolher profissional.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 bg-white p-1 rounded-xl border border-soft text-xs shrink-0 self-start sm:self-center">
+              <button
+                type="button"
+                onClick={() => setFiltroTriagemModo("pendentes")}
+                className={`px-3 py-1 rounded-lg font-bold transition-all cursor-pointer ${
+                  filtroTriagemModo === "pendentes"
+                    ? "bg-sky-700 text-white shadow-2xs"
+                    : "text-forest/70 hover:text-forest"
+                }`}
+              >
+                Pendentes na Vitrine ({triagensPendentes.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFiltroTriagemModo("todos")}
+                className={`px-3 py-1 rounded-lg font-bold transition-all cursor-pointer ${
+                  filtroTriagemModo === "todos"
+                    ? "bg-forest text-white shadow-2xs"
+                    : "text-forest/70 hover:text-forest"
+                }`}
+              >
+                Todos os Acessos ({triagensIniciaisComStatus.length})
+              </button>
+            </div>
+          </div>
+
+          <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-2xl flex items-center gap-2 text-[11px] text-emerald-950">
+            <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>
+              <strong>Sigilo preservado perante o RH:</strong> o Portal da Empresa recebe apenas métricas agregadas e anônimas. Os dados individuais abaixo são visíveis somente para acolhimento pela equipe AcolheMente.
+            </span>
+          </div>
+
+          {triagensExibidas.length === 0 ? (
+            <div className="py-12 text-center bg-white/70 rounded-2xl border border-dashed border-soft/80 p-6">
+              <Compass className="w-6 h-6 text-forest/30 mx-auto mb-2" />
+              <p className="text-xs sm:text-sm font-semibold text-forest/70">
+                {filtroTriagemModo === "pendentes"
+                  ? "Nenhuma triagem pendente de escolha na vitrine."
+                  : "Nenhum acesso de triagem registrado nesta filtragem."}
+              </p>
+              <p className="text-[11px] text-forest/50 mt-1">
+                Quando colaboradores responderem ao questionário corporativo antes de acionar um terapeuta, aparecerão aqui.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {triagensExibidas.map((acesso, idx) => {
+                const status = acesso._statusTriagem;
+                const badgeConfig =
+                  status === "convertida"
+                    ? {
+                        label: "Solicitação Enviada",
+                        cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
+                      }
+                    : status === "contatado"
+                      ? {
+                          label: "Contatado pela Triagem",
+                          cls: "bg-blue-50 text-blue-800 border-blue-200",
+                        }
+                      : status === "arquivado"
+                        ? {
+                            label: "Arquivado",
+                            cls: "bg-gray-100 text-gray-700 border-gray-200",
+                          }
+                        : {
+                            label: "Aguardando Escolha na Vitrine",
+                            cls: "bg-amber-50 text-amber-800 border-amber-200",
+                          };
+
+                const servicoLabel =
+                  DEFAULT_SERVICOS_CORPORATIVOS.find(
+                    (s) => s.servicoId === acesso.servicoPreselecionado
+                  )?.nome ||
+                  acesso.servicoNome ||
+                  "Psicoterapia";
+
+                const createdMillis = getTimestampMillis(acesso.createdAt);
+                const dataHoraLabel =
+                  createdMillis > 0
+                    ? new Date(createdMillis).toLocaleString("pt-BR", {
+                        day: "2-digit",
+                        month: "2-digit",
+                        year: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })
+                    : "Data não registrada";
+
+                const phoneDigits = (acesso.colaboradorWhatsapp || "").replace(/\D/g, "");
+                const localPhone =
+                  phoneDigits.startsWith("55") && phoneDigits.length >= 12
+                    ? phoneDigits.slice(2)
+                    : phoneDigits;
+                const phoneFormatted =
+                  localPhone.length === 11
+                    ? `(${localPhone.slice(0, 2)}) ${localPhone.slice(2, 7)}-${localPhone.slice(7)}`
+                    : localPhone.length === 10
+                      ? `(${localPhone.slice(0, 2)}) ${localPhone.slice(2, 6)}-${localPhone.slice(6)}`
+                      : acesso.colaboradorWhatsapp || "";
+
+                return (
+                  <div
+                    key={acesso.id}
+                    className="bg-white rounded-2xl border border-soft shadow-2xs p-3.5 sm:p-4 space-y-2.5"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="text-[11px] font-mono tabular-nums font-bold text-forest/60 bg-warm px-1.5 py-0.5 rounded-md border border-soft shrink-0">
+                          #{idx + 1}
+                        </span>
+                        <h4 className="font-bold text-xs sm:text-sm text-forest truncate">
+                          {acesso.colaboradorNome || "Colaborador"}
+                        </h4>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 whitespace-nowrap ${badgeConfig.cls}`}
+                        >
+                          {badgeConfig.label}
+                        </span>
+                        {acesso.tipoBeneficiario === "dependente" && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-warm text-forest/75 border border-soft shrink-0">
+                            Dependente{acesso.dependenteInfo ? `: ${acesso.dependenteInfo}` : ""}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {acesso.colaboradorWhatsapp && (
+                          <button
+                            type="button"
+                            onClick={() => handleWhatsAppAcesso(acesso)}
+                            className="px-2.5 py-1.5 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 rounded-xl text-xs font-semibold flex items-center gap-1.5 border border-emerald-200 transition-colors cursor-pointer"
+                            title="Oferecer apoio pelo WhatsApp"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <span>WhatsApp</span>
+                          </button>
+                        )}
+
+                        {status === "aguardando" && (
+                          <button
+                            type="button"
+                            disabled={savingAction}
+                            onClick={() => handleAtualizarStatusAcesso(acesso, "contatado")}
+                            className="px-2.5 py-1.5 bg-blue-50 text-blue-800 hover:bg-blue-100 rounded-xl text-xs font-semibold flex items-center gap-1 border border-blue-200 transition-colors cursor-pointer disabled:opacity-50"
+                            title="Marcar que a triagem já entrou em contato"
+                          >
+                            <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+                            <span>Marcar Contatado</span>
+                          </button>
+                        )}
+
+                        {status !== "convertida" && status !== "arquivado" && (
+                          <button
+                            type="button"
+                            disabled={savingAction}
+                            onClick={() => handleAtualizarStatusAcesso(acesso, "arquivado")}
+                            className="px-2.5 py-1.5 bg-warm/60 text-forest/70 hover:text-forest hover:bg-warm rounded-xl text-xs font-semibold flex items-center gap-1 border border-soft transition-colors cursor-pointer disabled:opacity-50"
+                            title="Arquivar este registro de visita"
+                          >
+                            <Archive className="w-3.5 h-3.5 shrink-0" />
+                            <span>Arquivar</span>
+                          </button>
+                        )}
+
+                        {status === "arquivado" && (
+                          <button
+                            type="button"
+                            disabled={savingAction}
+                            onClick={() => handleAtualizarStatusAcesso(acesso, "")}
+                            className="px-2.5 py-1.5 bg-warm/60 text-forest/80 hover:text-forest hover:bg-warm rounded-xl text-xs font-semibold flex items-center gap-1 border border-soft transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                            <span>Reabrir</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-2 border-t border-soft/60 text-[11px] sm:text-xs text-forest/75">
+                      <span className="font-semibold text-forest">
+                        {acesso.empresaNome || "Empresa Parceira"}
+                      </span>
+                      {acesso.cargoNome && (
+                        <span className="before:content-['•'] before:mr-2.5 before:text-forest/30">
+                          {acesso.cargoNome}
+                        </span>
+                      )}
+                      {phoneFormatted && (
+                        <span className="font-mono tabular-nums before:content-['•'] before:mr-2.5 before:text-forest/30">
+                          {phoneFormatted}
+                        </span>
+                      )}
+                      <span className="before:content-['•'] before:mr-2.5 before:text-forest/30">
+                        Serviço: {servicoLabel}
+                      </span>
+                      <span className="before:content-['•'] before:mr-2.5 before:text-forest/30 text-forest/60">
+                        {dataHoraLabel}
+                      </span>
+                    </div>
+
+                    <div className="p-2.5 bg-warm/30 rounded-xl border border-soft/70 space-y-1.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                            acesso.tipoOrigemDemanda === "trabalho"
+                              ? "bg-amber-50 text-amber-900 border-amber-200"
+                              : "bg-emerald-50 text-emerald-900 border-emerald-200"
+                          }`}
+                        >
+                          {acesso.tipoOrigemDemanda === "trabalho"
+                            ? "Questões do Trabalho (NR-1)"
+                            : "Questões Pessoais"}
+                        </span>
+                        {acesso.temaPrincipal && (
+                          <span className="font-semibold text-forest">
+                            {acesso.temaPrincipal}
+                          </span>
+                        )}
+                      </div>
+
+                      {Array.isArray(acesso.temas) && acesso.temas.length > 1 && (
+                        <div className="flex flex-wrap gap-1">
+                          {acesso.temas.map((tema, tIdx) => (
+                            <span
+                              key={tIdx}
+                              className="px-2 py-0.5 bg-white border border-soft rounded-md text-[10px] text-forest/80"
+                            >
+                              {tema}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {acesso.outrasDemandasTexto && (
+                        <p className="text-[11px] text-forest/80 italic">
+                          Relato adicional: "{acesso.outrasDemandasTexto}"
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 );
               })}
             </div>

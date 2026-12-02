@@ -31,6 +31,9 @@ import {
   FichaBordoCorporativa,
   FaixaPrecoContrato,
   calcularPrecoContratoEmpresa,
+  BeneficioAcessoItem,
+  isAcessoTriagemInicial,
+  resolveStatusTriagemAcesso,
 } from "../types/corporativo";
 import {
   Activity,
@@ -2700,6 +2703,44 @@ export function DashboardView({
       console.warn("Erro ao configurar snapshot triagem_corporativa:", err);
     }
   }, [currentRole, profile?.uid, profile?.name]);
+
+  const [acessosCorporativosGestao, setAcessosCorporativosGestao] = useState<BeneficioAcessoItem[]>([]);
+  useEffect(() => {
+    if (currentRole === "profissional") {
+      setAcessosCorporativosGestao([]);
+      return;
+    }
+    try {
+      const q = query(collection(db, "beneficio_acessos"));
+      const unsubscribe = onSnapshot(
+        q,
+        (snapshot) => {
+          const list: BeneficioAcessoItem[] = [];
+          snapshot.forEach((d) => {
+            list.push({ id: d.id, ...(d.data() as Omit<BeneficioAcessoItem, "id">) });
+          });
+          setAcessosCorporativosGestao(list);
+        },
+        (err) => {
+          console.warn("Monitoramento beneficio_acessos:", err);
+        }
+      );
+      return () => unsubscribe();
+    } catch (err) {
+      console.warn("Erro ao configurar snapshot beneficio_acessos:", err);
+    }
+  }, [currentRole]);
+
+  const triagensCorpPendentesCount = useMemo(() => {
+    if (currentRole === "profissional") return 0;
+    return acessosCorporativosGestao
+      .filter(isAcessoTriagemInicial)
+      .filter(
+        (a) =>
+          resolveStatusTriagemAcesso(a, fichasCorporativas, acessosCorporativosGestao) ===
+          "aguardando"
+      ).length;
+  }, [currentRole, acessosCorporativosGestao, fichasCorporativas]);
 
   useEffect(() => {
     if (!selectedProfissional) {
@@ -8626,9 +8667,12 @@ export function DashboardView({
               >
                 <Building2 className="w-3.5 h-3.5 text-emerald-700" />
                 <span>Triagem Corporativa</span>
-                {solicitacoesCorpCount > 0 && (
-                  <span className="bg-emerald-600 text-white text-[10px] min-w-4 h-4 px-1 flex items-center justify-center rounded-full font-bold ml-1">
-                    {solicitacoesCorpCount}
+                {solicitacoesCorpCount + triagensCorpPendentesCount > 0 && (
+                  <span
+                    className="bg-emerald-600 text-white text-[10px] min-w-4 h-4 px-1 flex items-center justify-center rounded-full font-bold ml-1"
+                    title={`${solicitacoesCorpCount} solicitação(ões) + ${triagensCorpPendentesCount} triagem(ns) na vitrine`}
+                  >
+                    {solicitacoesCorpCount + triagensCorpPendentesCount}
                   </span>
                 )}
               </button>

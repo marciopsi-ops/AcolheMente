@@ -877,4 +877,148 @@ export const TEMAS_QUEIXAS_CORPORATIVAS: TemaQueixaItem[] = [
   ...DEMANDAS_PESSOAIS_OPCOES,
 ];
 
+export interface BeneficioAcessoItem {
+  id: string;
+  empresaId?: string;
+  empresaNome?: string;
+  codigoAcesso?: string;
+  colaboradorNome?: string;
+  colaboradorWhatsapp?: string;
+  colaboradorDataNascimento?: string;
+  cargoId?: string;
+  cargoNome?: string;
+  tipoBeneficiario?: "titular" | "dependente";
+  parentesco?: string;
+  dependenteInfo?: string;
+  tipoOrigemDemanda?: TipoOrigemDemanda;
+  temasIds?: string[];
+  temas?: string[];
+  temaPrincipal?: string;
+  outrasDemandasTexto?: string;
+  prefiroNaoComentar?: boolean;
+  servicoPreselecionado?: string;
+  servicoId?: string;
+  servicoNome?: string;
+  turnoPreferencia?: string;
+  queixa?: string;
+  valorSessao?: number;
+  frequenciaRecomendada?: string;
+  profissionalId?: string;
+  profissionalNome?: string;
+  profissionalCrp?: string;
+  etapa?: string;
+  triagemDocId?: string;
+  convertidoEmSolicitacao?: boolean;
+  atendimentoTriagemStatus?: "contatado" | "arquivado" | string;
+  atendimentoTriagemAtualizadoEm?: any;
+  atendimentoTriagemPor?: string;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+const normalizeDigitsLast = (raw?: string): string => {
+  const digits = String(raw || "").replace(/\D/g, "");
+  return digits.length >= 8 ? digits.slice(-8) : digits;
+};
+
+const normalizeNameKey = (raw?: string): string =>
+  String(raw || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .toLowerCase();
+
+export const getTimestampMillis = (ts: any): number => {
+  if (!ts) return 0;
+  if (typeof ts?.toMillis === "function") return ts.toMillis();
+  if (typeof ts?.toDate === "function") return ts.toDate().getTime();
+  if (typeof ts?.seconds === "number") return ts.seconds * 1000;
+  const parsed = new Date(ts).getTime();
+  return Number.isNaN(parsed) ? 0 : parsed;
+};
+
+export function isAcessoTriagemInicial(acesso: BeneficioAcessoItem): boolean {
+  if (!acesso) return false;
+  if (acesso.etapa === "solicitacao_whatsapp_enviada") return false;
+  if (acesso.profissionalId && acesso.etapa !== "triagem_inicial_concluida") return false;
+  return true;
+}
+
+export function isAcessoConvertidoEmSolicitacao(
+  acesso: BeneficioAcessoItem,
+  fichas: FichaBordoCorporativa[],
+  allAcessos: BeneficioAcessoItem[] = []
+): boolean {
+  if (!acesso) return false;
+  if (acesso.convertidoEmSolicitacao || acesso.triagemDocId) return true;
+  if (acesso.etapa === "solicitacao_whatsapp_enviada" || Boolean(acesso.profissionalId)) {
+    return true;
+  }
+
+  const acessoTime = getTimestampMillis(acesso.createdAt);
+  const acessoEmp = acesso.empresaId || "";
+  const acessoPhone = normalizeDigitsLast(acesso.colaboradorWhatsapp);
+  const acessoName = normalizeNameKey(acesso.colaboradorNome);
+
+  const matchIdentity = (empId?: string, phone?: string, nome?: string, itemTime?: number) => {
+    if (acessoEmp && empId && acessoEmp !== empId) return false;
+    const p = normalizeDigitsLast(phone);
+    const n = normalizeNameKey(nome);
+    const samePerson =
+      (acessoPhone.length >= 8 && p === acessoPhone) ||
+      (acessoName.length >= 3 && n === acessoName);
+    if (!samePerson) return false;
+    if (acessoTime > 0 && itemTime && itemTime > 0) {
+      // Considera convertido se a solicitação ocorreu depois (ou até 10 min antes por clock skew)
+      return itemTime >= acessoTime - 10 * 60 * 1000;
+    }
+    return true;
+  };
+
+  if (
+    fichas.some((f) =>
+      matchIdentity(
+        f.empresaId,
+        f.colaboradorWhatsapp || f.pacienteTelefone || f.telefone,
+        f.colaboradorNome || f.pacienteNomeCompleto || f.nome,
+        getTimestampMillis(f.createdAt)
+      )
+    )
+  ) {
+    return true;
+  }
+
+  return allAcessos.some(
+    (other) =>
+      other.id !== acesso.id &&
+      (other.etapa === "solicitacao_whatsapp_enviada" || Boolean(other.profissionalId)) &&
+      matchIdentity(
+        other.empresaId,
+        other.colaboradorWhatsapp,
+        other.colaboradorNome,
+        getTimestampMillis(other.createdAt)
+      )
+  );
+}
+
+export type StatusTriagemAcesso = "convertida" | "arquivado" | "contatado" | "aguardando";
+
+export function resolveStatusTriagemAcesso(
+  acesso: BeneficioAcessoItem,
+  fichas: FichaBordoCorporativa[],
+  allAcessos: BeneficioAcessoItem[] = []
+): StatusTriagemAcesso {
+  if (isAcessoConvertidoEmSolicitacao(acesso, fichas, allAcessos)) {
+    return "convertida";
+  }
+  if (acesso.atendimentoTriagemStatus === "arquivado") {
+    return "arquivado";
+  }
+  if (acesso.atendimentoTriagemStatus === "contatado") {
+    return "contatado";
+  }
+  return "aguardando";
+}
+
+
 

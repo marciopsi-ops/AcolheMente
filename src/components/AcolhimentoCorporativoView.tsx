@@ -43,6 +43,8 @@ import {
 import { 
   collection, 
   addDoc, 
+  doc,
+  updateDoc,
   serverTimestamp, 
   getDocs, 
   query, 
@@ -344,6 +346,7 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
   const [triagemOutrasTexto, setTriagemOutrasTexto] = useState<string>("");
   const [triagemErro, setTriagemErro] = useState<string>("");
   const [isRegistrandoTriagem, setIsRegistrandoTriagem] = useState<boolean>(false);
+  const [triagemAcessoId, setTriagemAcessoId] = useState<string | null>(null);
 
   // 3. Dados do Colaborador
   const [colaboradorCpf, setColaboradorCpf] = useState("");
@@ -588,9 +591,8 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
   }, []);
 
   // Validação estrita do Código Corporativo gerado na Gestão ou Portal de RH
-  const handleValidateCompanyCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanCode = inputCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const validateCompanyCode = async (rawCode: string) => {
+    const cleanCode = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (!cleanCode) {
       setCodeError("Por favor, digite o código de acesso fornecido pelo RH da sua empresa (somente letras e números).");
       return;
@@ -711,6 +713,23 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
       setIsValidatingCode(false);
     }
   };
+
+  const handleValidateCompanyCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await validateCompanyCode(inputCode);
+  };
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("codigo") || params.get("code") || params.get("convenio") || params.get("empresa");
+    if (code) {
+      const clean = code.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (clean.length >= 4) {
+        validateCompanyCode(clean);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Preço e frequência do cargo selecionado para determinado serviço
   const getPrecoInfoDoCargo = (servico: ServicoCorporativoConfig, cargoId: string) => {
@@ -849,13 +868,14 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
 
       const temaPrincipal = temasLabels[0] || (isPrefiroNaoComentar ? "Sigilo Preservado (Prefiro não comentar)" : "Saúde Emocional Corporativa");
 
-      // Gravação imediata nos logs de acesso para contabilização nos indicadores de RH da empresa
-      await addDoc(collection(db, "beneficio_acessos"), {
+      // Gravação imediata nos logs de acesso para contabilização nos indicadores de RH da empresa e acompanhamento da Gestão
+      const acessoRef = await addDoc(collection(db, "beneficio_acessos"), {
         empresaId: empresaValidated.id,
         empresaNome: empresaValidated.nomeEmpresa || "Empresa Parceira",
         codigoAcesso: empresaValidated.codigoAcesso,
         colaboradorNome: colaboradorNome.trim(),
         colaboradorWhatsapp: colaboradorWhatsapp.trim(),
+        colaboradorDataNascimento: colaboradorDataNascimento.trim() || "",
         cargoId: selectedCargoId,
         cargoNome: cargoObj?.nome || "Colaborador",
         tipoBeneficiario: beneficiarioTipo,
@@ -869,8 +889,10 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
         prefiroNaoComentar: isPrefiroNaoComentar,
         servicoPreselecionado: filtroServico || "terapia_individual_adulto",
         etapa: "triagem_inicial_concluida",
+        convertidoEmSolicitacao: false,
         createdAt: serverTimestamp(),
       });
+      setTriagemAcessoId(acessoRef.id);
 
       // Sincroniza previamente o modal de contato com os dados da triagem realizada
       setModalConfigurarContato((prev) => ({
@@ -1049,7 +1071,7 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
         : temasLabels.join(" • ");
 
       // 1. CRIAÇÃO DA FICHA DE BORDO NA TRIAGEM CORPORATIVA (status: solicitacao_servico)
-      await addDoc(collection(db, "triagem_corporativa"), {
+      const fichaRef = await addDoc(collection(db, "triagem_corporativa"), {
         status: "solicitacao_servico",
         tipoAcolhimento: "corporativo",
         empresaId: empresaValidated.id,
@@ -1079,6 +1101,7 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
         profissionalNome: prof.name,
         profissionalCrp: prof.crp || "",
         profissionalFoto: prof.foto || "",
+        triagemAcessoId: triagemAcessoId || null,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         historico: [
@@ -1090,6 +1113,21 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
           },
         ],
       });
+
+      // Marca o registro de triagem inicial (etapa 2) como convertido em solicitação, caso exista na sessão
+      if (triagemAcessoId) {
+        try {
+          await updateDoc(doc(db, "beneficio_acessos", triagemAcessoId), {
+            convertidoEmSolicitacao: true,
+            triagemDocId: fichaRef.id,
+            profissionalId: prof.id,
+            profissionalNome: prof.name,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (linkErr) {
+          console.warn("Erro ao vincular triagem inicial à solicitação:", linkErr);
+        }
+      }
 
       // 2. Gravação na coleção de acessos corporativos (para métricas e auditoria do RH)
       await addDoc(collection(db, "beneficio_acessos"), {
@@ -1115,6 +1153,8 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
         profissionalId: prof.id,
         profissionalNome: prof.name,
         profissionalCrp: prof.crp || "",
+        etapa: "solicitacao_whatsapp_enviada",
+        triagemDocId: fichaRef.id,
         createdAt: serverTimestamp(),
       });
 
