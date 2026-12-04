@@ -879,6 +879,14 @@ export function FichaEmpresaLandingView({
           newDocPayload.faturamentoConfig = faturamentoConfigAtualizado;
         }
 
+        if (parceiroDoc && (parceiroDoc.regraPrecoCanal?.aplicarRegrasAutomaticasConectadas || parceiroDoc.aplicarRegrasAutomaticasConectadas)) {
+          newDocPayload.faturamentoConfig = parceiroDoc.faturamentoConfig || {};
+          newDocPayload.regraPrecoCanal = parceiroDoc.regraPrecoCanal || {};
+          if (parceiroDoc.faturamentoConfig?.valorPorVida) {
+            newDocPayload.valorPorVida = parceiroDoc.faturamentoConfig.valorPorVida;
+          }
+        }
+
         const docRef = await addDoc(collection(db, "empresa_leads"), newDocPayload);
         setCreatedEmpresaId(docRef.id);
         setCreatedPin(generatedPin);

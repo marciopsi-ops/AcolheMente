@@ -117,6 +117,7 @@ export interface RegraPrecoCanal {
   valorTitularMensal?: number; // Ex: R$ 2,00
   valorDependenteMensal?: number; // Ex: R$ 1,00
   diaCorteMensal?: number; // Ex: 30
+  aplicarRegrasAutomaticasConectadas?: boolean;
 }
 
 export interface CargoEmpresa {
@@ -324,6 +325,30 @@ export interface ServicoAdicionalItem {
 
 export type StatusFatura = "previsto" | "faturado" | "pago" | "cancelado";
 
+export type StatusNotaFiscalFatura = "pendente_emissao" | "emitida" | "dispensada";
+
+export type StatusComprovanteFatura =
+  | "pendente"
+  | "enviado"
+  | "conferido"
+  | "removido_apos_conferencia";
+
+export type ModoComprovanteFatura = "arquivo" | "link" | "transacao";
+
+export interface EmpresaFaturaAnexo {
+  id?: string;
+  empresaId: string;
+  faturaId: string;
+  competencia: string;
+  tipo: "nf" | "comprovante";
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataUrl: string;
+  uploadedBy?: string;
+  createdAt: string;
+}
+
 export interface FaturaHistoricoItem {
   id: string;
   competencia: string; // Ex: "09/2026"
@@ -345,6 +370,36 @@ export interface FaturaHistoricoItem {
   comprovanteUrl?: string;
   observacoes?: string;
   fechadoPor?: string;
+  fechadoOrigem?: "portal_rh" | "gestao";
+
+  // Fluxo de Nota Fiscal (Alerta automático ao congelar + disponibilização pela Gestão)
+  nfStatus?: StatusNotaFiscalFatura;
+  nfAlertaGeradoEm?: string;
+  nfNumero?: string;
+  nfEmitidaEm?: string;
+  nfUrl?: string;
+  nfAnexoId?: string;
+  nfArquivoNome?: string;
+  nfArquivoMime?: string;
+  nfArquivoTamanhoBytes?: number;
+  nfDisponibilizadaEm?: string;
+  nfDisponibilizadaPor?: string;
+  nfObservacao?: string;
+
+  // Fluxo Híbrido de Comprovante de Pagamento (Arquivo leve / Link / Transação + Conferência Humana)
+  comprovanteStatus?: StatusComprovanteFatura;
+  comprovanteModo?: ModoComprovanteFatura;
+  comprovanteAnexoId?: string;
+  comprovanteNome?: string;
+  comprovanteMime?: string;
+  comprovanteTamanhoBytes?: number;
+  comprovanteTransacaoId?: string;
+  comprovanteBanco?: string;
+  comprovanteObservacao?: string;
+  comprovanteEnviadoEm?: string;
+  comprovanteEnviadoPor?: string;
+  comprovanteConferidoEm?: string;
+  comprovanteConferidoPor?: string;
 }
 
 export interface FaixaPrecoContrato {

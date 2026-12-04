@@ -76,8 +76,16 @@ import {
   Save,
   Calculator,
   Coins,
+  Paperclip,
 } from "lucide-react";
 import { formatMoedaBR, parseMoedaBR } from "./FichaEmpresaLandingView";
+import {
+  abrirOuBaixarAnexoFatura,
+  formatBytesCompact,
+  ProcessedFaturaFile,
+  processarArquivoFaturaAnexo,
+  salvarFaturaAnexoFirestore,
+} from "../utils/faturaAnexos";
 import {
   CategoriaEmpresa,
   getEmpresaCategorias,
@@ -99,6 +107,7 @@ import {
   DEMANDAS_TRABALHO_NR1_OPCOES,
   FaixaPrecoContrato,
   calcularPrecoContratoEmpresa,
+  ModoComprovanteFatura,
 } from "../types/corporativo";
 import logoImage from "../assets/images/logo_acolhe.svg";
 
@@ -211,6 +220,18 @@ export function PortalEmpresaView({
     tipo: "servico",
     data: new Date().toISOString().split("T")[0],
   });
+  const [showComprovanteModal, setShowComprovanteModal] = useState(false);
+  const [faturaComprovanteAlvo, setFaturaComprovanteAlvo] = useState<FaturaHistoricoItem | null>(null);
+  const [comprovanteModoForm, setComprovanteModoForm] = useState<ModoComprovanteFatura>("arquivo");
+  const [comprovanteFileProcessado, setComprovanteFileProcessado] = useState<ProcessedFaturaFile | null>(null);
+  const [comprovanteUrlInput, setComprovanteUrlInput] = useState("");
+  const [comprovanteTransacaoIdInput, setComprovanteTransacaoIdInput] = useState("");
+  const [comprovanteBancoInput, setComprovanteBancoInput] = useState("");
+  const [comprovanteDataPagInput, setComprovanteDataPagInput] = useState(() => new Date().toISOString().split("T")[0]);
+  const [comprovanteObsInput, setComprovanteObsInput] = useState("");
+  const [isProcessandoArquivoComprovante, setIsProcessandoArquivoComprovante] = useState(false);
+  const [isSalvandoComprovante, setIsSalvandoComprovante] = useState(false);
+  const [openingAnexoKey, setOpeningAnexoKey] = useState<string | null>(null);
 
   // Estados para Edição de Condições Financeiras & Faturamento (Gestão Exclusiva do Canal Parceiro)
   const [condicaoValorPorVida, setCondicaoValorPorVida] = useState("");
@@ -1732,16 +1753,34 @@ export function PortalEmpresaView({
     if (!empresaAtivaId) return;
     try {
       setIsFechandoFatura(true);
+      const historicoAtual = faturamentoConfig.historicoFaturas || [];
+      const existente = historicoAtual.find(
+        (f) =>
+          (f.mes === faturamentoAtualCalculado.mes && f.ano === faturamentoAtualCalculado.ano) ||
+          f.competencia === faturamentoAtualCalculado.competencia
+      );
+
+      const jaTemNfResolvida =
+        existente &&
+        (existente.nfStatus === "emitida" ||
+          existente.nfStatus === "dispensada" ||
+          !!existente.nfUrl ||
+          !!existente.nfAnexoId);
+
+      const agoraIso = new Date().toISOString();
       const faturaSnapshot: FaturaHistoricoItem = {
+        ...(existente || {}),
         ...faturamentoAtualCalculado,
-        id: `fat_hist_${Date.now()}_${anoSelecionado}_${mesSelecionado}`,
-        status: "faturado",
-        dataFechamento: new Date().toISOString(),
-        fechadoPor: "Portal do RH / Admin",
+        id: existente?.id || `fat_hist_${Date.now()}_${anoSelecionado}_${mesSelecionado}`,
+        status: existente?.status === "pago" ? "pago" : "faturado",
+        dataFechamento: agoraIso,
+        fechadoPor: empresaAtiva?.nomeResponsavel || empresaAtiva?.contatoNome || "Portal do RH",
+        fechadoOrigem: "portal_rh",
+        nfStatus: jaTemNfResolvida ? existente?.nfStatus || "emitida" : "pendente_emissao",
+        nfAlertaGeradoEm: jaTemNfResolvida ? existente?.nfAlertaGeradoEm : agoraIso,
       };
 
       // Se já existia um histórico para esta competência, substitui/atualiza e ordena cronologicamente
-      const historicoAtual = faturamentoConfig.historicoFaturas || [];
       const filtrado = historicoAtual.filter(
         (f) =>
           !(
@@ -1774,12 +1813,179 @@ export function PortalEmpresaView({
       }));
 
       setCompetenciaFaturaSelecionada(faturaSnapshot.id);
-      showToast(`Competência ${faturaSnapshot.competencia} fechada e congelada com sucesso!`, "success");
+      showToast(
+        jaTemNfResolvida
+          ? `Competência ${faturaSnapshot.competencia} fechada e atualizada com sucesso!`
+          : `Competência ${faturaSnapshot.competencia} fechada e congelada! Alerta de emissão de NF enviado à gestão.`,
+        "success"
+      );
     } catch (err) {
       console.error("Erro ao fechar fatura do mês:", err);
       showToast("Erro ao fechar fatura do mês.", "error");
     } finally {
       setIsFechandoFatura(false);
+    }
+  };
+
+  const handleAbrirAnexoOuLinkFatura = async (params: {
+    key: string;
+    anexoId?: string | null;
+    url?: string | null;
+    fileName?: string | null;
+    download?: boolean;
+  }) => {
+    try {
+      setOpeningAnexoKey(params.key);
+      await abrirOuBaixarAnexoFatura({
+        anexoId: params.anexoId,
+        fallbackUrl: params.url,
+        fileName: params.fileName,
+        download: params.download,
+      });
+    } catch (err: any) {
+      console.error("Erro ao abrir anexo da fatura:", err);
+      showToast(err?.message || "Não foi possível abrir o documento.", "error");
+    } finally {
+      setOpeningAnexoKey(null);
+    }
+  };
+
+  const handleOpenComprovanteModal = (fat: FaturaHistoricoItem) => {
+    setFaturaComprovanteAlvo(fat);
+    setComprovanteModoForm(fat.comprovanteModo || (fat.comprovanteUrl && !fat.comprovanteAnexoId ? "link" : "arquivo"));
+    setComprovanteFileProcessado(null);
+    setComprovanteUrlInput(fat.comprovanteUrl || "");
+    setComprovanteTransacaoIdInput(fat.comprovanteTransacaoId || "");
+    setComprovanteBancoInput(fat.comprovanteBanco || "");
+    setComprovanteDataPagInput(
+      fat.dataPagamento ? fat.dataPagamento.split("T")[0] : new Date().toISOString().split("T")[0]
+    );
+    setComprovanteObsInput(fat.comprovanteObservacao || "");
+    setShowComprovanteModal(true);
+  };
+
+  const handleSelectComprovanteFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setIsProcessandoArquivoComprovante(true);
+      const processed = await processarArquivoFaturaAnexo(file);
+      setComprovanteFileProcessado(processed);
+      showToast(
+        processed.compressed
+          ? `Imagem otimizada de ${formatBytesCompact(processed.originalSizeBytes)} para ${formatBytesCompact(processed.sizeBytes)}!`
+          : `PDF pronto (${formatBytesCompact(processed.sizeBytes)}).`,
+        "success"
+      );
+    } catch (err: any) {
+      setComprovanteFileProcessado(null);
+      showToast(err?.message || "Erro ao processar arquivo.", "error");
+    } finally {
+      setIsProcessandoArquivoComprovante(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleSalvarComprovanteRH = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!empresaAtivaId || !faturaComprovanteAlvo) return;
+
+    const urlLimpa = comprovanteUrlInput.trim();
+    const txIdLimpo = comprovanteTransacaoIdInput.trim();
+    const bancoLimpo = comprovanteBancoInput.trim();
+    const obsLimpa = comprovanteObsInput.trim();
+
+    if (comprovanteModoForm === "arquivo" && !comprovanteFileProcessado && !faturaComprovanteAlvo.comprovanteAnexoId) {
+      showToast("Selecione um arquivo (imagem ou PDF compacto) ou escolha outro modo de envio.", "error");
+      return;
+    }
+    if (comprovanteModoForm === "link") {
+      if (!urlLimpa || !/^https?:\/\//i.test(urlLimpa)) {
+        showToast("Informe um link válido começando com http:// ou https://.", "error");
+        return;
+      }
+    }
+    if (comprovanteModoForm === "transacao" && !txIdLimpo && !bancoLimpo) {
+      showToast("Informe o ID da transação/PIX ou os dados bancários para conferência.", "error");
+      return;
+    }
+
+    try {
+      setIsSalvandoComprovante(true);
+      const responsavel = empresaAtiva?.nomeResponsavel || empresaAtiva?.contatoNome || "RH da Empresa";
+      let anexoId = faturaComprovanteAlvo.comprovanteAnexoId || undefined;
+      let nomeArq = faturaComprovanteAlvo.comprovanteNome || undefined;
+      let mimeArq = faturaComprovanteAlvo.comprovanteMime || undefined;
+      let bytesArq = faturaComprovanteAlvo.comprovanteTamanhoBytes || undefined;
+
+      if (comprovanteModoForm === "arquivo" && comprovanteFileProcessado) {
+        anexoId = await salvarFaturaAnexoFirestore({
+          empresaId: empresaAtivaId,
+          faturaId: faturaComprovanteAlvo.id,
+          competencia: faturaComprovanteAlvo.competencia,
+          tipo: "comprovante",
+          file: comprovanteFileProcessado,
+          uploadedBy: responsavel,
+        });
+        nomeArq = comprovanteFileProcessado.fileName;
+        mimeArq = comprovanteFileProcessado.mimeType;
+        bytesArq = comprovanteFileProcessado.sizeBytes;
+      }
+
+      const agoraIso = new Date().toISOString();
+      const historicoAtual = faturamentoConfig.historicoFaturas || [];
+      const novoHistorico: FaturaHistoricoItem[] = historicoAtual.map((fat) => {
+        if (fat.id !== faturaComprovanteAlvo.id) return fat;
+        return {
+          ...fat,
+          dataPagamento: comprovanteDataPagInput || fat.dataPagamento || agoraIso.split("T")[0],
+          comprovanteStatus: fat.status === "pago" ? "conferido" : "enviado",
+          comprovanteModo: comprovanteModoForm,
+          comprovanteAnexoId: comprovanteModoForm === "arquivo" ? anexoId : undefined,
+          comprovanteNome:
+            comprovanteModoForm === "arquivo"
+              ? nomeArq
+              : comprovanteModoForm === "link"
+                ? "Link externo do comprovante"
+                : "Registro de transação",
+          comprovanteMime: comprovanteModoForm === "arquivo" ? mimeArq : undefined,
+          comprovanteTamanhoBytes: comprovanteModoForm === "arquivo" ? bytesArq : undefined,
+          comprovanteUrl: comprovanteModoForm === "link" ? urlLimpa : undefined,
+          comprovanteTransacaoId: txIdLimpo || undefined,
+          comprovanteBanco: bancoLimpo || undefined,
+          comprovanteObservacao: obsLimpa || undefined,
+          comprovanteEnviadoEm: agoraIso,
+          comprovanteEnviadoPor: responsavel,
+        };
+      });
+
+      const docRef = doc(db, "empresa_leads", empresaAtivaId);
+      const sanitizedHist = JSON.parse(JSON.stringify(novoHistorico, (_k, v) => (v === undefined ? null : v)));
+      await updateDoc(docRef, {
+        historicoFaturas: sanitizedHist,
+        "faturamentoConfig.historicoFaturas": sanitizedHist,
+      });
+
+      setEmpresaAtiva((prev: any) => ({
+        ...prev,
+        historicoFaturas: sanitizedHist,
+        faturamentoConfig: {
+          ...(prev?.faturamentoConfig || {}),
+          historicoFaturas: sanitizedHist,
+        },
+      }));
+
+      setShowComprovanteModal(false);
+      setFaturaComprovanteAlvo(null);
+      showToast(
+        "Comprovante enviado! Nossa equipe financeira fará a conferência para confirmar a liquidação.",
+        "success"
+      );
+    } catch (err: any) {
+      console.error("Erro ao salvar comprovante:", err);
+      showToast(err?.message || "Erro ao enviar comprovante.", "error");
+    } finally {
+      setIsSalvandoComprovante(false);
     }
   };
 
@@ -4053,18 +4259,63 @@ export function PortalEmpresaView({
             ) : (
               <div className="p-3.5 bg-blue-50/80 border border-blue-200 rounded-2xl flex items-center justify-between gap-3 text-xs text-blue-950 flex-wrap">
                 <div className="flex items-center gap-2">
-                  <CheckCircle className="w-4 h-4 text-blue-700" />
+                  <CheckCircle className="w-4 h-4 text-blue-700 shrink-0" />
                   <p>
-                    <strong>Competência Fechada & Auditada ({faturaExibida.competencia}):</strong> Snapshot registrado e congelado em {"dataFechamento" in faturaExibida && faturaExibida.dataFechamento ? new Date(faturaExibida.dataFechamento).toLocaleDateString("pt-BR") : "data de fechamento"}.
+                    <strong>Competência Fechada & Auditada ({faturaExibida.competencia}):</strong> Snapshot registrado em {"dataFechamento" in faturaExibida && faturaExibida.dataFechamento ? new Date(faturaExibida.dataFechamento).toLocaleDateString("pt-BR") : "data de fechamento"}.
                   </p>
                 </div>
-                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase border ${
-                  faturaExibida.status === "pago"
-                    ? "bg-emerald-100 text-emerald-800 border-emerald-300"
-                    : "bg-amber-100 text-amber-800 border-amber-300"
-                }`}>
-                  {faturaExibida.status === "pago" ? "✅ Liquidado / Pago" : "🟡 Faturado / Em Aberto"}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {"nfAnexoId" in faturaExibida && faturaExibida.nfAnexoId && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleAbrirAnexoOuLinkFatura({
+                          key: `banner-nf-${faturaExibida.id}`,
+                          anexoId: faturaExibida.nfAnexoId,
+                          fileName: faturaExibida.nfArquivoNome || `NF_${faturaExibida.competencia}.pdf`,
+                          download: true,
+                        })
+                      }
+                      disabled={openingAnexoKey === `banner-nf-${faturaExibida.id}`}
+                      className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-[10px] font-bold flex items-center gap-1 cursor-pointer shadow-2xs disabled:opacity-60"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>Baixar NF{faturaExibida.nfNumero ? ` #${faturaExibida.nfNumero}` : ""}</span>
+                    </button>
+                  )}
+                  {"nfUrl" in faturaExibida && faturaExibida.nfUrl && (
+                    <a
+                      href={faturaExibida.nfUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1 bg-white hover:bg-emerald-50 text-emerald-900 border border-emerald-300 rounded-xl text-[10px] font-bold flex items-center gap-1 shadow-2xs"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>Acessar Link NF</span>
+                    </a>
+                  )}
+                  {"id" in faturaExibida && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenComprovanteModal(faturaExibida as FaturaHistoricoItem)}
+                      className="px-2.5 py-1 bg-white hover:bg-warm text-forest border border-blue-200 rounded-xl text-[10px] font-bold flex items-center gap-1 cursor-pointer shadow-2xs"
+                    >
+                      <Upload className="w-3 h-3 text-blue-700" />
+                      <span>
+                        {"comprovanteStatus" in faturaExibida && faturaExibida.comprovanteStatus && faturaExibida.comprovanteStatus !== "pendente"
+                          ? "Ver / Atualizar Comprovante"
+                          : "Enviar Comprovante"}
+                      </span>
+                    </button>
+                  )}
+                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase border ${
+                    faturaExibida.status === "pago"
+                      ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                      : "bg-amber-100 text-amber-800 border-amber-300"
+                  }`}>
+                    {faturaExibida.status === "pago" ? "✅ Liquidado / Pago" : "🟡 Faturado / Em Aberto"}
+                  </span>
+                </div>
               </div>
             )}
 
@@ -4296,53 +4547,199 @@ export function PortalEmpresaView({
                       </p>
                     </div>
                   ) : (
-                    (faturamentoConfig.historicoFaturas || []).map((fat) => (
-                      <div
-                        key={fat.id}
-                        className={`p-3 rounded-xl border transition-all flex items-center justify-between gap-3 ${
-                          competenciaFaturaSelecionada === fat.id
-                            ? "bg-forest text-white border-forest shadow-xs"
-                            : "bg-warm/30 hover:bg-warm/60 border-soft text-forest"
-                        }`}
-                      >
-                        <div>
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-extrabold text-xs">Competência {fat.competencia}</span>
-                            <span className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase ${
-                              fat.status === "pago"
-                                ? "bg-emerald-100 text-emerald-900"
-                                : "bg-amber-100 text-amber-900"
-                            }`}>
-                              {fat.status === "pago" ? "Pago" : "Aberto"}
-                            </span>
-                          </div>
-                          <span className={`text-[10px] block mt-0.5 ${competenciaFaturaSelecionada === fat.id ? "text-white/80" : "text-forest/60"}`}>
-                            {fat.quantidadeVidasFechamento} vidas • Venc: {fat.dataVencimento}
-                          </span>
-                        </div>
+                    (faturamentoConfig.historicoFaturas || []).map((fat) => {
+                      const isSel = competenciaFaturaSelecionada === fat.id;
+                      const temNfArquivo = Boolean(fat.nfAnexoId);
+                      const temNfLink = Boolean(fat.nfUrl);
+                      const temComprovante =
+                        fat.comprovanteStatus === "enviado" ||
+                        fat.comprovanteStatus === "conferido" ||
+                        fat.comprovanteStatus === "removido_apos_conferencia" ||
+                        Boolean(fat.comprovanteAnexoId || fat.comprovanteUrl || fat.comprovanteTransacaoId);
 
-                        <div className="text-right flex items-center gap-2">
-                          <span className="font-bold text-xs font-mono">
-                            R$ {fat.valorTotal.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setFaturaParaVisualizar(fat);
-                              setShowFaturaEspelhoModal(true);
-                            }}
-                            className={`p-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                              competenciaFaturaSelecionada === fat.id
-                                ? "bg-white/20 hover:bg-white text-white hover:text-forest"
-                                : "bg-white hover:bg-forest hover:text-white border border-soft text-forest"
+                      return (
+                        <div
+                          key={fat.id}
+                          onClick={() => setCompetenciaFaturaSelecionada(fat.id)}
+                          className={`p-3 rounded-xl border transition-all space-y-2.5 cursor-pointer ${
+                            isSel
+                              ? "bg-forest text-white border-forest shadow-xs"
+                              : "bg-warm/30 hover:bg-warm/60 border-soft text-forest"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-extrabold text-xs">Competência {fat.competencia}</span>
+                                <span className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase ${
+                                  fat.status === "pago"
+                                    ? "bg-emerald-100 text-emerald-900"
+                                    : "bg-amber-100 text-amber-900"
+                                }`}>
+                                  {fat.status === "pago" ? "Pago" : "Aberto"}
+                                </span>
+                              </div>
+                              <span className={`text-[10px] block mt-0.5 ${isSel ? "text-white/80" : "text-forest/60"}`}>
+                                {fat.quantidadeVidasFechamento} vidas • Venc: {fat.dataVencimento}
+                              </span>
+                            </div>
+
+                            <div className="text-right flex items-center gap-2" onClick={(ev) => ev.stopPropagation()}>
+                              <span className="font-bold text-xs font-mono">
+                                R$ {fat.valorTotal.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFaturaParaVisualizar(fat);
+                                  setShowFaturaEspelhoModal(true);
+                                }}
+                                className={`p-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                  isSel
+                                    ? "bg-white/20 hover:bg-white text-white hover:text-forest"
+                                    : "bg-white hover:bg-forest hover:text-white border border-soft text-forest"
+                                }`}
+                                title="Ver Espelho Desta Fatura"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Faixa de NF Emitida & Comprovante de Pagamento */}
+                          <div
+                            className={`pt-2 border-t flex flex-wrap items-center justify-between gap-1.5 text-[10px] ${
+                              isSel ? "border-white/15" : "border-soft/80"
                             }`}
-                            title="Ver Espelho Desta Fatura"
+                            onClick={(ev) => ev.stopPropagation()}
                           >
-                            <Eye className="w-3.5 h-3.5" />
-                          </button>
+                            {/* Lado NF */}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {temNfArquivo && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleAbrirAnexoOuLinkFatura({
+                                      key: `hist-nf-${fat.id}`,
+                                      anexoId: fat.nfAnexoId,
+                                      fileName: fat.nfArquivoNome || `NF_${fat.competencia}.pdf`,
+                                      download: true,
+                                    })
+                                  }
+                                  disabled={openingAnexoKey === `hist-nf-${fat.id}`}
+                                  className={`px-2 py-1 rounded-lg font-bold flex items-center gap-1 transition-all cursor-pointer disabled:opacity-60 ${
+                                    isSel
+                                      ? "bg-emerald-500 text-white hover:bg-emerald-400"
+                                      : "bg-emerald-50 text-emerald-900 hover:bg-emerald-100 border border-emerald-200"
+                                  }`}
+                                  title="Baixar arquivo da Nota Fiscal emitida"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>Baixar NF{fat.nfNumero ? ` #${fat.nfNumero}` : ""}</span>
+                                </button>
+                              )}
+
+                              {temNfLink && (
+                                <a
+                                  href={fat.nfUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className={`px-2 py-1 rounded-lg font-bold flex items-center gap-1 transition-all ${
+                                    isSel
+                                      ? "bg-white/15 text-white hover:bg-white/25"
+                                      : "bg-white text-emerald-900 hover:bg-emerald-50 border border-emerald-200"
+                                  }`}
+                                  title="Acessar link externo da Nota Fiscal"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  <span>Link NF{!temNfArquivo && fat.nfNumero ? ` #${fat.nfNumero}` : ""}</span>
+                                </a>
+                              )}
+
+                              {!temNfArquivo && !temNfLink && fat.nfStatus === "pendente_emissao" && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md font-semibold flex items-center gap-1 ${
+                                    isSel ? "bg-white/15 text-amber-200" : "bg-amber-50 text-amber-800 border border-amber-200"
+                                  }`}
+                                >
+                                  <Clock className="w-3 h-3" />
+                                  NF em emissão
+                                </span>
+                              )}
+
+                              {!temNfArquivo && !temNfLink && fat.nfStatus === "dispensada" && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md font-semibold ${
+                                    isSel ? "bg-white/15 text-white/75" : "bg-slate-100 text-slate-600"
+                                  }`}
+                                >
+                                  NF dispensada
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Lado Comprovante RH */}
+                            <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                              {temComprovante && (fat.comprovanteAnexoId || fat.comprovanteUrl) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleAbrirAnexoOuLinkFatura({
+                                      key: `hist-comp-${fat.id}`,
+                                      anexoId: fat.comprovanteAnexoId,
+                                      url: fat.comprovanteUrl,
+                                      fileName: fat.comprovanteNome || `Comprovante_${fat.competencia}`,
+                                      download: false,
+                                    })
+                                  }
+                                  disabled={openingAnexoKey === `hist-comp-${fat.id}`}
+                                  className={`px-2 py-1 rounded-lg font-bold flex items-center gap-1 transition-all cursor-pointer disabled:opacity-60 ${
+                                    isSel
+                                      ? "bg-white/20 text-white hover:bg-white/30"
+                                      : "bg-white text-forest hover:bg-warm border border-soft"
+                                  }`}
+                                  title="Visualizar comprovante enviado"
+                                >
+                                  <Paperclip className="w-3 h-3" />
+                                  <span>Ver Comprovante</span>
+                                </button>
+                              )}
+
+                              {temComprovante && fat.status !== "pago" && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md font-semibold ${
+                                    isSel ? "bg-blue-400/25 text-blue-100" : "bg-blue-50 text-blue-800 border border-blue-200"
+                                  }`}
+                                  title={
+                                    fat.comprovanteTransacaoId
+                                      ? `Autenticação: ${fat.comprovanteTransacaoId}`
+                                      : "Aguardando conferência financeira pela Gestão"
+                                  }
+                                >
+                                  Em conferência
+                                </span>
+                              )}
+
+                              {fat.status !== "pago" && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenComprovanteModal(fat)}
+                                  className={`px-2 py-1 rounded-lg font-bold flex items-center gap-1 transition-all cursor-pointer ${
+                                    isSel
+                                      ? "bg-sun text-forest hover:bg-sun-dark"
+                                      : "bg-forest text-white hover:bg-forest/90"
+                                  }`}
+                                  title={temComprovante ? "Atualizar comprovante enviado" : "Enviar comprovante de pagamento"}
+                                >
+                                  <Upload className="w-3 h-3" />
+                                  <span>{temComprovante ? "Atualizar" : "Enviar Comprovante"}</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -5251,7 +5648,36 @@ export function PortalEmpresaView({
                 </h3>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {faturaParaVisualizar?.nfAnexoId && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleAbrirAnexoOuLinkFatura({
+                        key: `espelho-nf-${faturaParaVisualizar.id}`,
+                        anexoId: faturaParaVisualizar.nfAnexoId,
+                        fileName: faturaParaVisualizar.nfArquivoNome || `NF_${faturaParaVisualizar.competencia}.pdf`,
+                        download: true,
+                      })
+                    }
+                    disabled={openingAnexoKey === `espelho-nf-${faturaParaVisualizar.id}`}
+                    className="px-3 py-1.5 bg-emerald-700 text-white hover:bg-emerald-800 font-bold text-xs rounded-xl shadow-xs flex items-center gap-1.5 transition-all cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Baixar NF{faturaParaVisualizar.nfNumero ? ` #${faturaParaVisualizar.nfNumero}` : ""}</span>
+                  </button>
+                )}
+                {faturaParaVisualizar?.nfUrl && (
+                  <a
+                    href={faturaParaVisualizar.nfUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1.5 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 border border-emerald-300 font-bold text-xs rounded-xl shadow-xs flex items-center gap-1.5 transition-all"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Acessar NF</span>
+                  </a>
+                )}
                 <button
                   type="button"
                   onClick={() => window.print()}
@@ -5769,6 +6195,229 @@ export function PortalEmpresaView({
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL HÍBRIDO: ENVIAR COMPROVANTE DE PAGAMENTO (RH -> GESTÃO) */}
+      {/* ========================================================================= */}
+      {showComprovanteModal && faturaComprovanteAlvo && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl border border-soft shadow-2xl max-w-lg w-full p-6 space-y-5 my-8 animate-in zoom-in-95">
+            <div className="flex items-center justify-between pb-3 border-b border-soft">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-forest text-sun flex items-center justify-center shrink-0">
+                  <Receipt className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-serif text-base font-bold text-forest">
+                    Comprovante de Pagamento
+                  </h3>
+                  <span className="text-[11px] text-forest/65">
+                    Competência {faturaComprovanteAlvo.competencia} • R${" "}
+                    {Number(faturaComprovanteAlvo.valorTotal || 0).toLocaleString("pt-BR", {
+                      minimumFractionDigits: 2,
+                    })}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowComprovanteModal(false);
+                  setFaturaComprovanteAlvo(null);
+                }}
+                className="p-1.5 hover:bg-warm rounded-xl text-forest/50 hover:text-forest transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSalvarComprovanteRH} className="space-y-4 text-xs">
+              {/* Seletor de Modo Híbrido */}
+              <div>
+                <span className="block text-[11px] font-bold text-forest/70 uppercase tracking-wider mb-1.5">
+                  Como deseja enviar o comprovante?
+                </span>
+                <div className="grid grid-cols-3 gap-1.5 bg-warm/60 p-1 rounded-xl border border-soft">
+                  {[
+                    { id: "arquivo", label: "Arquivo Leve" },
+                    { id: "link", label: "Link Externo" },
+                    { id: "transacao", label: "Dados PIX / ID" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setComprovanteModoForm(opt.id as ModoComprovanteFatura)}
+                      className={`py-2 px-2 rounded-lg font-bold text-[11px] transition-all cursor-pointer ${
+                        comprovanteModoForm === opt.id
+                          ? "bg-forest text-white shadow-2xs"
+                          : "text-forest/75 hover:bg-white/70"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {comprovanteModoForm === "arquivo" && (
+                <div className="space-y-2.5 bg-warm/35 p-3.5 rounded-2xl border border-soft">
+                  <label className="block font-bold text-forest">
+                    Selecione imagem (JPG/PNG) ou PDF compacto
+                  </label>
+                  <p className="text-[11px] text-forest/65 leading-relaxed">
+                    Imagens são comprimidas automaticamente no navegador para economizar armazenamento. PDFs bancários devem ter até <strong>550 KB</strong> (ou use Link Externo).
+                  </p>
+                  <label className="flex items-center justify-center gap-2 w-full py-3 px-4 bg-white hover:bg-emerald-50 border-2 border-dashed border-forest/25 hover:border-forest rounded-xl cursor-pointer transition-colors font-bold text-forest">
+                    <Upload className="w-4 h-4 text-emerald-700" />
+                    <span>
+                      {isProcessandoArquivoComprovante
+                        ? "Otimizando arquivo..."
+                        : comprovanteFileProcessado
+                          ? `Selecionado: ${comprovanteFileProcessado.fileName}`
+                          : "Escolher arquivo do computador/celular"}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf,.pdf"
+                      onChange={handleSelectComprovanteFile}
+                      className="hidden"
+                      disabled={isProcessandoArquivoComprovante}
+                    />
+                  </label>
+
+                  {comprovanteFileProcessado && (
+                    <div className="flex items-center justify-between bg-emerald-50 border border-emerald-200 text-emerald-900 px-3 py-2 rounded-xl text-[11px] font-semibold">
+                      <span className="truncate">{comprovanteFileProcessado.fileName}</span>
+                      <span className="shrink-0 font-mono">
+                        {comprovanteFileProcessado.compressed
+                          ? `${formatBytesCompact(comprovanteFileProcessado.originalSizeBytes)} → ${formatBytesCompact(comprovanteFileProcessado.sizeBytes)}`
+                          : formatBytesCompact(comprovanteFileProcessado.sizeBytes)}
+                      </span>
+                    </div>
+                  )}
+
+                  {!comprovanteFileProcessado && faturaComprovanteAlvo.comprovanteAnexoId && (
+                    <div className="text-[11px] text-forest/70 flex items-center justify-between bg-white px-3 py-2 rounded-xl border border-soft">
+                      <span>Arquivo atual: <strong>{faturaComprovanteAlvo.comprovanteNome || "comprovante"}</strong></span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleAbrirAnexoOuLinkFatura({
+                            key: `modal-comp-${faturaComprovanteAlvo.id}`,
+                            anexoId: faturaComprovanteAlvo.comprovanteAnexoId,
+                            fileName: faturaComprovanteAlvo.comprovanteNome,
+                            download: false,
+                          })
+                        }
+                        className="text-emerald-700 font-bold hover:underline cursor-pointer"
+                      >
+                        Visualizar
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {comprovanteModoForm === "link" && (
+                <div className="space-y-2 bg-warm/35 p-3.5 rounded-2xl border border-soft">
+                  <label className="block font-bold text-forest">
+                    Link do Comprovante (Google Drive, OneDrive, ERP)
+                  </label>
+                  <input
+                    type="url"
+                    value={comprovanteUrlInput}
+                    onChange={(e) => setComprovanteUrlInput(e.target.value)}
+                    placeholder="https://drive.google.com/..."
+                    className="w-full px-3 py-2 bg-white border border-soft rounded-xl text-xs text-forest outline-none focus:border-forest"
+                    required
+                  />
+                  <p className="text-[10px] text-forest/60">
+                    Certifique-se de que o link esteja acessível para visualização pela equipe financeira.
+                  </p>
+                </div>
+              )}
+
+              {/* Dados complementares (opcionais no arquivo/link, principais no modo transacao) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-forest/80 mb-1">
+                    Data do Pagamento
+                  </label>
+                  <input
+                    type="date"
+                    value={comprovanteDataPagInput}
+                    onChange={(e) => setComprovanteDataPagInput(e.target.value)}
+                    className="w-full px-3 py-2 bg-warm/30 border border-soft rounded-xl text-xs text-forest outline-none focus:border-forest"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-forest/80 mb-1">
+                    Banco / Instituição
+                  </label>
+                  <input
+                    type="text"
+                    value={comprovanteBancoInput}
+                    onChange={(e) => setComprovanteBancoInput(e.target.value)}
+                    placeholder="Ex: Itaú, Bradesco, Santander"
+                    className="w-full px-3 py-2 bg-warm/30 border border-soft rounded-xl text-xs text-forest outline-none focus:border-forest"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-forest/80 mb-1">
+                  ID da Transação PIX / Autenticação {comprovanteModoForm === "transacao" ? "*" : "(opcional)"}
+                </label>
+                <input
+                  type="text"
+                  value={comprovanteTransacaoIdInput}
+                  onChange={(e) => setComprovanteTransacaoIdInput(e.target.value)}
+                  placeholder="Ex: E123456782026... ou código de autenticação"
+                  className="w-full px-3 py-2 bg-warm/30 border border-soft rounded-xl text-xs font-mono text-forest outline-none focus:border-forest"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-forest/80 mb-1">
+                  Observações para o Financeiro (opcional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={comprovanteObsInput}
+                  onChange={(e) => setComprovanteObsInput(e.target.value)}
+                  placeholder="Ex: Pago via PIX da conta matriz."
+                  className="w-full px-3 py-2 bg-warm/30 border border-soft rounded-xl text-xs text-forest outline-none focus:border-forest resize-none"
+                />
+              </div>
+
+              <div className="bg-blue-50 border border-blue-200 rounded-xl p-2.5 text-[11px] text-blue-900">
+                ℹ️ Após o envio, o status permanecerá aguardando conferência manual da Gestão para validação e baixa definitiva.
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-soft">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowComprovanteModal(false);
+                    setFaturaComprovanteAlvo(null);
+                  }}
+                  className="px-4 py-2 bg-warm hover:bg-soft text-forest font-bold rounded-xl text-xs cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSalvandoComprovante || isProcessandoArquivoComprovante}
+                  className="px-5 py-2 bg-forest hover:bg-forest/90 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-sun" />
+                  <span>{isSalvandoComprovante ? "Enviando..." : "Salvar Comprovante"}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

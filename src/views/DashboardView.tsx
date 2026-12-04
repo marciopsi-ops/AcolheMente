@@ -25,6 +25,7 @@ import {
   FaturaHistoricoItem,
   ServicoAdicionalItem,
   StatusFatura,
+  StatusNotaFiscalFatura,
   getEmpresaPin,
   ItemCatalogoCorporativo,
   SEQUENCIA_NUMERICA_VIDAS_OPCOES,
@@ -32,9 +33,21 @@ import {
   FaixaPrecoContrato,
   calcularPrecoContratoEmpresa,
   BeneficioAcessoItem,
+  RegraPrecoCanal,
   isAcessoTriagemInicial,
   resolveStatusTriagemAcesso,
 } from "../types/corporativo";
+import {
+  abrirOuBaixarAnexoFatura,
+  formatBytesCompact,
+  getHistoricoFaturasEmpresa,
+  isFaturaComComprovantePendenteConferencia,
+  isFaturaComNfPendente,
+  ProcessedFaturaFile,
+  processarArquivoFaturaAnexo,
+  removerAnexoFaturaFirestore,
+  salvarFaturaAnexoFirestore,
+} from "../utils/faturaAnexos";
 import {
   Activity,
   ArrowLeft,
@@ -134,6 +147,7 @@ import {
   Play,
   Inbox,
   Layers,
+  Paperclip,
 } from "lucide-react";
 import {
   checkEvolutionStatus,
@@ -1651,6 +1665,18 @@ export function DashboardView({
   const [isAddingServicoAdmin, setIsAddingServicoAdmin] = useState(false);
   const [fechamentoMesAdmin, setFechamentoMesAdmin] = useState<number>(() => new Date().getMonth() + 1);
   const [fechamentoAnoAdmin, setFechamentoAnoAdmin] = useState<number>(() => new Date().getFullYear());
+  const [showNfModalAdmin, setShowNfModalAdmin] = useState(false);
+  const [nfAlvoFaturaAdmin, setNfAlvoFaturaAdmin] = useState<FaturaHistoricoItem | null>(null);
+  const [nfStatusFormAdmin, setNfStatusFormAdmin] = useState<StatusNotaFiscalFatura>("emitida");
+  const [nfNumeroFormAdmin, setNfNumeroFormAdmin] = useState("");
+  const [nfEmitidaEmFormAdmin, setNfEmitidaEmFormAdmin] = useState(() => new Date().toISOString().split("T")[0]);
+  const [nfUrlFormAdmin, setNfUrlFormAdmin] = useState("");
+  const [nfObsFormAdmin, setNfObsFormAdmin] = useState("");
+  const [nfFileProcessadoAdmin, setNfFileProcessadoAdmin] = useState<ProcessedFaturaFile | null>(null);
+  const [isProcessandoNfAdmin, setIsProcessandoNfAdmin] = useState(false);
+  const [isSalvandoNfAdmin, setIsSalvandoNfAdmin] = useState(false);
+  const [openingAnexoAdminKey, setOpeningAnexoAdminKey] = useState<string | null>(null);
+  const [comprovanteDetailFaturaAdmin, setComprovanteDetailFaturaAdmin] = useState<FaturaHistoricoItem | null>(null);
   const [isAddingFaixaPreco, setIsAddingFaixaPreco] = useState(false);
   const [novaFaixaPrecoForm, setNovaFaixaPrecoForm] = useState({
     deVidas: 1,
@@ -2818,6 +2844,28 @@ export function DashboardView({
     return handleUpdateEmpresaProperties(id, { [property]: value });
   };
 
+  const handleAbrirAnexoAdmin = async (params: {
+    key: string;
+    anexoId?: string | null;
+    url?: string | null;
+    fileName?: string | null;
+    download?: boolean;
+  }) => {
+    try {
+      setOpeningAnexoAdminKey(params.key);
+      await abrirOuBaixarAnexoFatura({
+        anexoId: params.anexoId,
+        fallbackUrl: params.url,
+        fileName: params.fileName,
+        download: params.download,
+      });
+    } catch (err: any) {
+      showToast(err?.message || "Erro ao abrir documento.", "error");
+    } finally {
+      setOpeningAnexoAdminKey(null);
+    }
+  };
+
   const handleUpdateProfissionalProperty = async (
     id: string,
     property: string,
@@ -3275,6 +3323,9 @@ export function DashboardView({
                   b.createdAt?.toMillis?.() - a.createdAt?.toMillis?.() || 0,
               );
               setEmpresasLeads(list);
+              setSelectedEmpresa((prev) =>
+                prev ? list.find((item) => item.id === prev.id) || prev : null
+              );
             },
             (error) => {
               console.error("Error loading empresa_leads:", error);
@@ -8162,6 +8213,17 @@ export function DashboardView({
         if (e.notificacao && e.notificacao.trim()) {
           if (!treatedItemIds.has(`emp-lead-notif-${e.id}`)) count++;
         }
+        getHistoricoFaturasEmpresa(e).forEach((fat) => {
+          if (isFaturaComNfPendente(fat) && !treatedItemIds.has(`emp-nf-pendente-${e.id}-${fat.id}`)) {
+            count++;
+          }
+          if (
+            isFaturaComComprovantePendenteConferencia(fat) &&
+            !treatedItemIds.has(`emp-comprovante-conf-${e.id}-${fat.id}`)
+          ) {
+            count++;
+          }
+        });
       });
 
       solicitacoes.forEach((s) => {
@@ -14183,7 +14245,10 @@ export function DashboardView({
           onSelectProfissional={(prof) => {
             setSelectedProfissional(prof);
           }}
-          onSelectEmpresa={(emp) => {
+          onSelectEmpresa={(emp, targetTab) => {
+            if (targetTab) {
+              setEmpresaModalTab(targetTab);
+            }
             setSelectedEmpresa(emp);
           }}
           onNavigateToTab={(tab) => {
@@ -16855,6 +16920,43 @@ export function DashboardView({
 
                           {/* Lado Direito: Ações Rápidas & Seta de Expansão */}
                           <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                            {(() => {
+                              const histLead = getHistoricoFaturasEmpresa(lead);
+                              const nfPendLead = histLead.filter((f) => isFaturaComNfPendente(f)).length;
+                              const compPendLead = histLead.filter((f) => isFaturaComComprovantePendenteConferencia(f)).length;
+                              return (
+                                <>
+                                  {nfPendLead > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEmpresaModalTab("faturamento");
+                                        setSelectedEmpresa(lead);
+                                      }}
+                                      className="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-800 border border-red-200 text-[10px] font-extrabold flex items-center gap-1 cursor-pointer"
+                                      title="Há fechamento congelado aguardando emissão/disponibilização de NF"
+                                    >
+                                      <AlertTriangle className="w-3 h-3 text-red-600" />
+                                      <span>{nfPendLead} NF Pendente</span>
+                                    </button>
+                                  )}
+                                  {compPendLead > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEmpresaModalTab("faturamento");
+                                        setSelectedEmpresa(lead);
+                                      }}
+                                      className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold flex items-center gap-1 cursor-pointer"
+                                      title="O RH anexou comprovante aguardando conferência e baixa"
+                                    >
+                                      <Receipt className="w-3 h-3 text-amber-700" />
+                                      <span>Conferir Pgto ({compPendLead})</span>
+                                    </button>
+                                  )}
+                                </>
+                              );
+                            })()}
                             <button
                               type="button"
                               onClick={() => setSelectedEmpresa(lead)}
@@ -21514,11 +21616,31 @@ export function DashboardView({
                 <DollarSign className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-700 shrink-0" />
                 <span>Faturamento & Contrato</span>
                 <span className="text-[9px] sm:text-[10px] font-extrabold px-1.5 sm:px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0">
-                  R$ {(
-                    ((selectedEmpresa.colaboradoresList || []).filter((c) => c.status !== "inativo" && c.status !== "desligado").length || 1) *
-                    (selectedEmpresa.faturamentoConfig?.valorPorVida || selectedEmpresa.valorPorVida || 18)
-                  ).toFixed(2)}
+                  R$ {(() => {
+                    const colabs = selectedEmpresa.colaboradoresList || [];
+                    const activeVidas = colabs.filter((c) => c.status !== "inativo" && c.status !== "desligado").length || 0;
+                    const tTit = colabs.filter((c) => c.status !== "inativo" && c.status !== "desligado" && c.tipo !== "dependente").length;
+                    const tDep = colabs.filter((c) => c.status !== "inativo" && c.status !== "desligado" && c.tipo === "dependente").length;
+                    const calc = calcularPrecoContratoEmpresa(activeVidas, tTit, tDep, selectedEmpresa.faturamentoConfig);
+                    const servs = selectedEmpresa.servicosAdicionaisMesAtual || selectedEmpresa.faturamentoConfig?.servicosAdicionaisMesAtual || [];
+                    const totalS = servs.reduce((acc, s) => {
+                      const q = Number(s.quantidade || 1);
+                      const v = Number(s.valorUnitario || 0);
+                      return acc + (s.tipo === "desconto" ? -(q * v) : q * v);
+                    }, 0);
+                    return Math.max(0, calc.subtotal + totalS).toLocaleString("pt-BR", { minimumFractionDigits: 2 });
+                  })()}
                 </span>
+                {(() => {
+                  const alertsFin = getHistoricoFaturasEmpresa(selectedEmpresa).filter(
+                    (f) => isFaturaComNfPendente(f) || isFaturaComComprovantePendenteConferencia(f)
+                  ).length;
+                  return alertsFin > 0 ? (
+                    <span className="bg-red-500 text-white text-[9px] min-w-[16px] h-4 px-1 rounded-full font-extrabold flex items-center justify-center shrink-0">
+                      {alertsFin}
+                    </span>
+                  ) : null;
+                })()}
               </button>
 
               {/* Se for Canal de Benefícios, adiciona aba de Carteira de Empresas */}
@@ -22484,6 +22606,36 @@ export function DashboardView({
                 showToast("Lançamento removido do mês atual.", "success");
               };
 
+               const handleAplicarRegrasCanalParaConectadas = async () => {
+                 if (!selectedEmpresa) return;
+                 const conectadas = empresasLeads.filter((e) => e.empresaPaiId === selectedEmpresa.id);
+                 if (conectadas.length === 0) {
+                   showToast("Nenhuma empresa conectada a este canal para aplicar as regras.", "info");
+                   return;
+                 }
+                 if (!confirm(`Deseja aplicar as regras de precificação e faturamento atuais do canal "${selectedEmpresa.razaoSocial || selectedEmpresa.nomeEmpresa}" a todas as ${conectadas.length} empresas conectadas?`)) {
+                   return;
+                 }
+
+                 try {
+                   const payloadToApply = {
+                     faturamentoConfig: selectedEmpresa.faturamentoConfig || {},
+                     regraPrecoCanal: selectedEmpresa.regraPrecoCanal || {},
+                     modeloCobranca: selectedEmpresa.faturamentoConfig?.modeloCobranca || selectedEmpresa.modeloCobranca || "por_vida",
+                     valorPorVida: selectedEmpresa.faturamentoConfig?.valorPorVida || selectedEmpresa.valorPorVida || 18,
+                     diaVencimento: selectedEmpresa.faturamentoConfig?.diaVencimento || selectedEmpresa.diaVencimento || 10,
+                   };
+
+                   for (const conn of conectadas) {
+                     await handleUpdateEmpresaProperties(conn.id, payloadToApply);
+                   }
+                   showToast(`Regras aplicadas com sucesso a ${conectadas.length} empresa(s) conectada(s)!`, "success");
+                 } catch (err) {
+                   console.error("Erro ao aplicar regras aos parceiros conectados:", err);
+                   showToast("Erro ao sincronizar regras com as empresas conectadas.", "error");
+                 }
+               };
+
               const handleFecharFaturaAdmin = () => {
                 const mesAlvo = fechamentoMesAdmin;
                 const anoAlvo = fechamentoAnoAdmin;
@@ -22491,14 +22643,29 @@ export function DashboardView({
                 const competenciaAlvo = `${mesNome}/${anoAlvo}`;
                 const competenciaNum = `${String(mesAlvo).padStart(2, "0")}/${anoAlvo}`;
 
+                const existente = historicoFaturas.find(
+                  (f) =>
+                    (f.mes === mesAlvo && f.ano === anoAlvo) ||
+                    f.competencia === competenciaAlvo ||
+                    f.competencia === competenciaNum
+                );
+                const jaTemNfResolvida =
+                  existente &&
+                  (existente.nfStatus === "emitida" ||
+                    existente.nfStatus === "dispensada" ||
+                    !!existente.nfUrl ||
+                    !!existente.nfAnexoId);
+
+                const agoraIso = new Date().toISOString();
                 const novoSnapshot: FaturaHistoricoItem = {
-                  id: `fat_${anoAlvo}_${String(mesAlvo).padStart(2, "0")}_${Date.now()}`,
+                  ...(existente || {}),
+                  id: existente?.id || `fat_${anoAlvo}_${String(mesAlvo).padStart(2, "0")}_${Date.now()}`,
                   competencia: competenciaAlvo,
                   mes: mesAlvo,
                   ano: anoAlvo,
-                  dataFechamento: new Date().toISOString(),
+                  dataFechamento: agoraIso,
                   dataVencimento: `${String(diaVencimento).padStart(2, "0")}/${String(mesAlvo).padStart(2, "0")}/${anoAlvo}`,
-                  status: "faturado",
+                  status: existente?.status === "pago" ? "pago" : "faturado",
                   quantidadeVidasFechamento: vidasAtivas,
                   quantidadeTitulares: totalTit,
                   quantidadeDependentes: totalDep,
@@ -22508,6 +22675,10 @@ export function DashboardView({
                   totalServicosAdicionais: totalServicos,
                   valorTotal: valorTotalPrevisto,
                   observacoes: calculoContrato.descricaoRegra,
+                  fechadoOrigem: "gestao",
+                  fechadoPor: profile?.name || profile?.nome || "Gestão AcolheMente",
+                  nfStatus: jaTemNfResolvida ? existente?.nfStatus || "emitida" : "pendente_emissao",
+                  nfAlertaGeradoEm: jaTemNfResolvida ? existente?.nfAlertaGeradoEm : agoraIso,
                 };
 
                 const historicoSemDuplicado = historicoFaturas.filter(
@@ -22530,11 +22701,34 @@ export function DashboardView({
                     servicosAdicionaisMesAtual: [],
                   },
                 });
-                showToast(`Competência ${novoSnapshot.competencia} fechada e congelada no histórico!`, "success");
+                showToast(
+                  jaTemNfResolvida
+                    ? `Competência ${novoSnapshot.competencia} fechada e congelada no histórico!`
+                    : `Competência ${novoSnapshot.competencia} congelada! Alerta de emissão de NF registrado na esteira.`,
+                  "success"
+                );
               };
 
               const handleAtualizarStatusFaturaAdmin = (faturaId: string, novoStatus: StatusFatura) => {
-                const novoHistorico = historicoFaturas.map((f) => (f.id === faturaId ? { ...f, status: novoStatus } : f));
+                const agoraIso = new Date().toISOString();
+                const conferente = profile?.name || profile?.nome || "Gestão";
+                const novoHistorico = historicoFaturas.map((f) => {
+                  if (f.id !== faturaId) return f;
+                  if (novoStatus === "pago") {
+                    return {
+                      ...f,
+                      status: novoStatus,
+                      dataPagamento: f.dataPagamento || agoraIso.split("T")[0],
+                      comprovanteStatus:
+                        f.comprovanteStatus === "enviado" ? ("conferido" as const) : f.comprovanteStatus,
+                      comprovanteConferidoEm:
+                        f.comprovanteStatus === "enviado" ? agoraIso : f.comprovanteConferidoEm,
+                      comprovanteConferidoPor:
+                        f.comprovanteStatus === "enviado" ? conferente : f.comprovanteConferidoPor,
+                    };
+                  }
+                  return { ...f, status: novoStatus };
+                });
                 handleUpdateEmpresaProperties(selectedEmpresa.id, {
                   historicoFaturas: novoHistorico,
                   faturamentoConfig: {
@@ -22542,11 +22736,23 @@ export function DashboardView({
                     historicoFaturas: novoHistorico,
                   },
                 });
+                setComprovanteDetailFaturaAdmin((prev) =>
+                  prev && prev.id === faturaId
+                    ? novoHistorico.find((x) => x.id === faturaId) || prev
+                    : prev
+                );
                 showToast(`Status da fatura atualizado para ${novoStatus.toUpperCase()}`, "success");
               };
 
-              const handleExcluirFaturaHistoricoAdmin = (faturaId: string) => {
+              const handleExcluirFaturaHistoricoAdmin = async (faturaId: string) => {
                 if (!confirm("Deseja realmente remover este registro de fatura do histórico?")) return;
+                const alvo = historicoFaturas.find((f) => f.id === faturaId);
+                if (alvo?.nfAnexoId) {
+                  await removerAnexoFaturaFirestore(alvo.nfAnexoId);
+                }
+                if (alvo?.comprovanteAnexoId) {
+                  await removerAnexoFaturaFirestore(alvo.comprovanteAnexoId);
+                }
                 const novoHistorico = historicoFaturas.filter((f) => f.id !== faturaId);
                 handleUpdateEmpresaProperties(selectedEmpresa.id, {
                   historicoFaturas: novoHistorico,
@@ -22558,167 +22764,27 @@ export function DashboardView({
                 showToast("Fatura removida do histórico.", "success");
               };
 
+              const handleOpenNfModalAdmin = (fat: FaturaHistoricoItem) => {
+                setNfAlvoFaturaAdmin(fat);
+                setNfStatusFormAdmin(
+                  fat.nfStatus === "dispensada"
+                    ? "dispensada"
+                    : fat.nfStatus === "pendente_emissao" && !fat.nfAnexoId && !fat.nfUrl
+                      ? "emitida"
+                      : fat.nfStatus || "emitida"
+                );
+                setNfNumeroFormAdmin(fat.nfNumero || "");
+                setNfEmitidaEmFormAdmin(
+                  fat.nfEmitidaEm ? fat.nfEmitidaEm.split("T")[0] : new Date().toISOString().split("T")[0]
+                );
+                setNfUrlFormAdmin(fat.nfUrl || "");
+                setNfObsFormAdmin(fat.nfObservacao || "");
+                setNfFileProcessadoAdmin(null);
+                setShowNfModalAdmin(true);
+              };
+
               return (
                 <div className="space-y-6">
-                  {/* 1. FORMALIZAÇÃO DO CONTRATO & DOCUMENTOS JURÍDICOS */}
-                  <div className="bg-white p-5 rounded-2xl border border-soft shadow-xs space-y-4">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-soft">
-                      <div className="flex items-center gap-2.5">
-                        <div className="p-2 bg-emerald-50 text-emerald-800 rounded-xl border border-emerald-200">
-                          <FileSignature className="w-5 h-5 text-emerald-700" />
-                        </div>
-                        <div>
-                          <h4 className="font-serif text-sm sm:text-base font-bold text-forest flex items-center gap-2">
-                            <span>Contrato de Parceria Corporativa</span>
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
-                              selectedEmpresa.contratoAssinado
-                                ? "bg-emerald-100 text-emerald-900 border-emerald-300"
-                                : "bg-amber-100 text-amber-900 border-amber-300"
-                            }`}>
-                              {selectedEmpresa.contratoAssinado ? "Contrato Assinado ✅" : "Pendente de Assinatura ⏳"}
-                            </span>
-                          </h4>
-                          <p className="text-[11px] text-forest/70 mt-0.5">
-                            Status formal do instrumento jurídico e parâmetros contratuais da parceria.
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* Ações Rápidas de Contrato */}
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleUpdateEmpresaProperty(
-                              selectedEmpresa.id,
-                              "contratoAssinado",
-                              !selectedEmpresa.contratoAssinado,
-                            )
-                          }
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs ${
-                            selectedEmpresa.contratoAssinado
-                              ? "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600"
-                              : "bg-white hover:bg-amber-50 text-amber-900 border-amber-300"
-                          }`}
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{selectedEmpresa.contratoAssinado ? "Marcar como Pendente" : "Marcar como Assinado"}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const link = `${window.location.origin}/?contrato=${selectedEmpresa.id}`;
-                            navigator.clipboard.writeText(link);
-                            showToast("Link do contrato corporativo copiado!", "success");
-                          }}
-                          className="px-2.5 py-1.5 bg-white hover:bg-warm text-forest text-xs font-semibold rounded-xl border border-soft transition-colors flex items-center gap-1 shadow-2xs cursor-pointer"
-                          title="Copiar link do contrato externo para envio à empresa"
-                        >
-                          <Copy className="w-3 h-3 text-forest/60" /> Link Contrato
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setContratoText(
-                              `CONTRATO DE PRESTAÇÃO DE SERVIÇOS TIPO CORPORATIVO\n\nCONTRATANTE: ${selectedEmpresa.razaoSocial || selectedEmpresa.nomeEmpresa}, sob o CNPJ ${selectedEmpresa.cnpj || "[INSERIR CNPJ]"}, através de seu responsável ${selectedEmpresa.nomeResponsavel || selectedEmpresa.contatoNome || "[RESPONSÁVEL]"}.\n\nCONTRATADA: Projeto AcolheMente Saúde...\n\n(Edite as cláusulas abaixo)`,
-                            );
-                            setShowContratoModal(true);
-                          }}
-                          className="px-2.5 py-1.5 bg-white hover:bg-warm text-forest text-xs font-semibold rounded-xl border border-soft transition-colors flex items-center gap-1 shadow-2xs cursor-pointer"
-                          title="Visualizar ou editar minuta do contrato"
-                        >
-                          <FileText className="w-3 h-3 text-forest/60" /> Minuta
-                        </button>
-
-                        <a
-                          href={`/?portal_empresa=${selectedEmpresa.id}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-2.5 py-1.5 bg-forest hover:bg-forest/90 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-1 shadow-2xs"
-                          title="Abrir Portal do RH desta empresa em nova aba"
-                        >
-                          <BarChart3 className="w-3 h-3 text-sun" /> Portal RH
-                        </a>
-                      </div>
-                    </div>
-
-                    {/* Resumo de Valores, Forma de Pagamento e Nota Fiscal */}
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-                      <div className="flex flex-col gap-1">
-                        <label className="text-[10px] font-bold uppercase text-forest/70 ml-1">
-                          Cláusula / Resumo de Valores
-                        </label>
-                        <DebouncedInput
-                          className="text-xs bg-warm/20 border border-soft px-3 py-2 rounded-xl focus:outline-none focus:border-sun-dark font-medium text-forest"
-                          placeholder="Ex: R$ 35,00 por vida/mês ou R$ 4.500,00 mensal"
-                          value={selectedEmpresa.valoresDefinidos || selectedEmpresa.valoresAcertados || ""}
-                          onChange={(val) => {
-                            handleUpdateEmpresaProperty(
-                              selectedEmpresa.id,
-                              "valoresDefinidos",
-                              val,
-                            );
-                            handleUpdateEmpresaProperty(
-                              selectedEmpresa.id,
-                              "valoresAcertados",
-                              val,
-                            );
-                          }}
-                        />
-                      </div>
-
-                      <div className="flex flex-col gap-1">
-                        <label className="text-[10px] font-bold uppercase text-forest/70 ml-1">
-                          Forma de Pagamento Contratual
-                        </label>
-                        <DebouncedInput
-                          className="text-xs bg-warm/20 border border-soft px-3 py-2 rounded-xl focus:outline-none focus:border-sun-dark text-forest"
-                          placeholder="Ex: Boleto Bancário Mensal, Faturamento 30 dias (NF), PIX..."
-                          value={selectedEmpresa.formaPagamento || ""}
-                          onChange={(val) =>
-                            handleUpdateEmpresaProperty(
-                              selectedEmpresa.id,
-                              "formaPagamento",
-                              val,
-                            )
-                          }
-                        />
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {["Boleto Bancário", "Faturamento NF (30 dias)", "PIX Corporativo (PJ)", "Cartão"].map((opt) => (
-                            <button
-                              key={opt}
-                              type="button"
-                              onClick={() => handleUpdateEmpresaProperty(selectedEmpresa.id, "formaPagamento", opt)}
-                              className="text-[10px] bg-white border border-soft hover:border-sun-dark px-1.5 py-0.5 rounded text-forest/70 transition-colors"
-                            >
-                              {opt}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col gap-1">
-                        <label className="text-[10px] font-bold uppercase text-forest/70 ml-1">
-                          Emissão de Nota Fiscal (Data / Regime)
-                        </label>
-                        <DebouncedInput
-                          className="text-xs bg-warm/20 border border-soft px-3 py-2 rounded-xl focus:outline-none focus:border-sun-dark text-forest"
-                          placeholder="Ex: Todo dia 05, Após liquidação..."
-                          value={selectedEmpresa.emissaoNf || ""}
-                          onChange={(val) =>
-                            handleUpdateEmpresaProperty(
-                              selectedEmpresa.id,
-                              "emissaoNf",
-                              val,
-                            )
-                          }
-                        />
-                      </div>
-                    </div>
-                  </div>
-
                   {/* 2. ESCOPO DO CONTRATO: QUANTIDADE DE VIDAS & PRODUTOS CONTRATADOS */}
                   <div className="bg-white p-5 rounded-2xl border border-soft shadow-xs space-y-4">
                     <div className="flex items-center justify-between pb-2 border-b border-soft">
@@ -23144,14 +23210,146 @@ export function DashboardView({
                     </form>
                   )}
 
-                  {/* Parâmetros Comerciais & Regras do Contrato */}
-                  <div className="bg-white p-6 rounded-2xl border border-soft shadow-xs space-y-4">
-                    <h4 className="font-serif text-sm sm:text-base font-bold text-forest flex items-center gap-2 pb-2 border-b border-soft">
-                      <Settings className="w-4 h-4 text-forest/70" />
-                      <span>Parâmetros Contratuais & Dados Financeiros</span>
-                    </h4>
+                  {/* Parâmetros Contratuais & Dados Financeiros (Unificado) */}
+                  <div className="bg-white p-6 rounded-2xl border border-soft shadow-xs space-y-5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-soft">
+                      <div className="flex items-center gap-2.5">
+                        <div className="p-2 bg-emerald-50 text-emerald-800 rounded-xl border border-emerald-200">
+                          <Settings className="w-5 h-5 text-emerald-700" />
+                        </div>
+                        <div>
+                          <h4 className="font-serif text-sm sm:text-base font-bold text-forest flex items-center gap-2">
+                            <span>Parâmetros Contratuais & Dados Financeiros</span>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                              selectedEmpresa.contratoAssinado
+                                ? "bg-emerald-100 text-emerald-900 border-emerald-300"
+                                : "bg-amber-100 text-amber-900 border-amber-300"
+                            }`}>
+                              {selectedEmpresa.contratoAssinado ? "Contrato Assinado ✅" : "Pendente de Assinatura ⏳"}
+                            </span>
+                          </h4>
+                          <p className="text-[11px] text-forest/70 mt-0.5">
+                            Status formal do instrumento jurídico, modelo de cobrança, valores e dados financeiros da parceria.
+                          </p>
+                        </div>
+                      </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+                      {/* Ações Rápidas de Contrato */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUpdateEmpresaProperty(
+                              selectedEmpresa.id,
+                              "contratoAssinado",
+                              !selectedEmpresa.contratoAssinado,
+                            )
+                          }
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs ${
+                            selectedEmpresa.contratoAssinado
+                              ? "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600"
+                              : "bg-white hover:bg-amber-50 text-amber-900 border-amber-300"
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{selectedEmpresa.contratoAssinado ? "Marcar como Pendente" : "Marcar como Assinado"}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const link = `${window.location.origin}/?contrato=${selectedEmpresa.id}`;
+                            navigator.clipboard.writeText(link);
+                            showToast("Link do contrato corporativo copiado!", "success");
+                          }}
+                          className="px-2.5 py-1.5 bg-white hover:bg-warm text-forest text-xs font-semibold rounded-xl border border-soft transition-colors flex items-center gap-1 shadow-2xs cursor-pointer"
+                          title="Copiar link do contrato externo para envio à empresa"
+                        >
+                          <Copy className="w-3 h-3 text-forest/60" /> Link Contrato
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContratoText(
+                              `CONTRATO DE PRESTAÇÃO DE SERVIÇOS TIPO CORPORATIVO\n\nCONTRATANTE: ${selectedEmpresa.razaoSocial || selectedEmpresa.nomeEmpresa}, sob o CNPJ ${selectedEmpresa.cnpj || "[INSERIR CNPJ]"}, através de seu responsável ${selectedEmpresa.nomeResponsavel || selectedEmpresa.contatoNome || "[RESPONSÁVEL]"}.\n\nCONTRATADA: Projeto AcolheMente Saúde...\n\n(Edite as cláusulas abaixo)`,
+                            );
+                            setShowContratoModal(true);
+                          }}
+                          className="px-2.5 py-1.5 bg-white hover:bg-warm text-forest text-xs font-semibold rounded-xl border border-soft transition-colors flex items-center gap-1 shadow-2xs cursor-pointer"
+                          title="Visualizar ou editar minuta do contrato"
+                        >
+                          <FileText className="w-3 h-3 text-forest/60" /> Minuta
+                        </button>
+
+                        <a
+                          href={`/?portal_empresa=${selectedEmpresa.id}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2.5 py-1.5 bg-forest hover:bg-forest/90 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-1 shadow-2xs"
+                          title="Abrir Portal do RH desta empresa em nova aba"
+                        >
+                          <BarChart3 className="w-3 h-3 text-sun" /> Portal RH
+                        </a>
+                      </div>
+                    </div>
+
+                    {/* Linha 1: Cláusula de Valores, Forma de Pagamento e Nota Fiscal */}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[10px] font-bold uppercase text-forest/70 ml-1">
+                          Cláusula / Resumo de Valores
+                        </label>
+                        <DebouncedInput
+                          className="text-xs bg-warm/20 border border-soft px-3 py-2 rounded-xl focus:outline-none focus:border-sun-dark font-medium text-forest"
+                          placeholder="Ex: R$ 35,00 por vida/mês ou R$ 4.500,00 mensal"
+                          value={selectedEmpresa.valoresDefinidos || selectedEmpresa.valoresAcertados || ""}
+                          onChange={(val) => {
+                            handleUpdateEmpresaProperty(selectedEmpresa.id, "valoresDefinidos", val);
+                            handleUpdateEmpresaProperty(selectedEmpresa.id, "valoresAcertados", val);
+                          }}
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[10px] font-bold uppercase text-forest/70 ml-1">
+                          Forma de Pagamento Contratual
+                        </label>
+                        <DebouncedInput
+                          className="text-xs bg-warm/20 border border-soft px-3 py-2 rounded-xl focus:outline-none focus:border-sun-dark text-forest"
+                          placeholder="Ex: Boleto Bancário Mensal, Faturamento 30 dias (NF)..."
+                          value={selectedEmpresa.formaPagamento || ""}
+                          onChange={(val) => handleUpdateEmpresaProperty(selectedEmpresa.id, "formaPagamento", val)}
+                        />
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {["Boleto Bancário", "Faturamento NF (30 dias)", "PIX Corporativo (PJ)", "Cartão"].map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => handleUpdateEmpresaProperty(selectedEmpresa.id, "formaPagamento", opt)}
+                              className="text-[10px] bg-white border border-soft hover:border-sun-dark px-1.5 py-0.5 rounded text-forest/70 transition-colors"
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[10px] font-bold uppercase text-forest/70 ml-1">
+                          Emissão de Nota Fiscal (Data / Regime)
+                        </label>
+                        <DebouncedInput
+                          className="text-xs bg-warm/20 border border-soft px-3 py-2 rounded-xl focus:outline-none focus:border-sun-dark text-forest"
+                          placeholder="Ex: Todo dia 05, Após liquidação..."
+                          value={selectedEmpresa.emissaoNf || ""}
+                          onChange={(val) => handleUpdateEmpresaProperty(selectedEmpresa.id, "emissaoNf", val)}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Linha 2: Parâmetros Financeiros Principais */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs pt-2 border-t border-soft/60">
                       <div>
                         <label className="block font-bold text-forest mb-1">Modelo de Cobrança</label>
                         <select
@@ -23214,9 +23412,135 @@ export function DashboardView({
                           />
                         </div>
                       </div>
-
-                      </div>
+                    </div>
                   </div>
+
+                  {/* Se for Canal Parceiro: Tabela de Repasse & Regras do Canal de Benefícios (Logo abaixo de Parâmetros Contratuais) */}
+                  {hasEmpresaCategoria(selectedEmpresa, "canal_parceiro") && (
+                    <div className="bg-purple-50/80 p-6 rounded-2xl border border-purple-300 shadow-xs space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-purple-200">
+                        <div>
+                          <h4 className="font-serif text-sm sm:text-base font-bold text-purple-950 flex items-center gap-2">
+                            <Building2 className="w-5 h-5 text-purple-700" />
+                            <span>Tabela de Repasse & Regras do Canal de Benefícios</span>
+                          </h4>
+                          <p className="text-[11px] text-purple-900/80 mt-0.5">
+                            Defina os parâmetros de repasse aplicáveis às empresas conectadas sob a gestão unificada deste canal.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleAplicarRegrasCanalParaConectadas}
+                          className="px-3.5 py-2 bg-purple-700 hover:bg-purple-800 text-white font-bold text-xs rounded-xl shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer shrink-0"
+                          title="Aplicar estes parâmetros e modelo de preço a todas as empresas conectadas a este canal"
+                        >
+                          <Sparkles className="w-4 h-4 text-sun" />
+                          <span>Aplicar Regras aos Parceiros Conectados ({empresasLeads.filter((e) => e.empresaPaiId === selectedEmpresa.id).length})</span>
+                        </button>
+                      </div>
+
+                      {/* Chave seletora persistente para parceiros futuros / automáticos */}
+                      <div className="flex items-center gap-3 p-3 bg-white rounded-xl border border-purple-200 text-xs">
+                        <label className="flex items-center gap-2.5 cursor-pointer font-bold text-purple-950 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(((selectedEmpresa.regraPrecoCanal || {}) as RegraPrecoCanal).aplicarRegrasAutomaticasConectadas ?? selectedEmpresa.aplicarRegrasAutomaticasConectadas)}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              const currentRegra = selectedEmpresa.regraPrecoCanal || {};
+                              handleUpdateEmpresaProperty(selectedEmpresa.id, "regraPrecoCanal", {
+                                ...currentRegra,
+                                aplicarRegrasAutomaticasConectadas: checked,
+                              });
+                              handleUpdateEmpresaProperty(selectedEmpresa.id, "aplicarRegrasAutomaticasConectadas", checked);
+                              showToast(
+                                checked
+                                  ? "Configuração salva: novas empresas conectadas herdarão automaticamente estas regras."
+                                  : "Configuração atualizada: propagação automática desativada para futuras conexões.",
+                                "success"
+                              );
+                            }}
+                            className="w-4 h-4 rounded text-purple-700 focus:ring-purple-600 cursor-pointer"
+                          />
+                          <span>Aplicar automaticamente estas regras e parâmetros para parceiros conectados e futuros</span>
+                        </label>
+                        <span className="text-[10px] text-purple-800 bg-purple-100 px-2.5 py-0.5 rounded-full font-bold shrink-0">
+                          {Boolean(((selectedEmpresa.regraPrecoCanal || {}) as RegraPrecoCanal).aplicarRegrasAutomaticasConectadas ?? selectedEmpresa.aplicarRegrasAutomaticasConectadas) ? "Automático Ativo ✅" : "Manual ⏳"}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                        <div className="flex flex-col gap-1 bg-white p-3.5 rounded-xl border border-purple-200 shadow-2xs">
+                          <label className="font-bold uppercase text-forest/70 text-[10px]">
+                            Repasse Titular / Vidas (R$)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            placeholder="2.00"
+                            className="text-sm bg-white border border-soft px-3 py-2 rounded-lg font-semibold text-forest focus:outline-none focus:border-sun-dark font-mono"
+                            value={selectedEmpresa.regraPrecoCanal?.valorTitularMensal ?? ""}
+                            onChange={(e) => {
+                              const val = parseFloat(e.target.value) || 0;
+                              const currentRegra = selectedEmpresa.regraPrecoCanal || {};
+                              handleUpdateEmpresaProperty(selectedEmpresa.id, "regraPrecoCanal", {
+                                ...currentRegra,
+                                valorTitularMensal: val,
+                              });
+                            }}
+                          />
+                          <span className="text-[10px] text-forest/60">Custo base mensal por titular ativo</span>
+                        </div>
+
+                        <div className="flex flex-col gap-1 bg-white p-3.5 rounded-xl border border-purple-200 shadow-2xs">
+                          <label className="font-bold uppercase text-forest/70 text-[10px]">
+                            Repasse Dependente (R$)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            placeholder="1.00"
+                            className="text-sm bg-white border border-soft px-3 py-2 rounded-lg font-semibold text-forest focus:outline-none focus:border-sun-dark font-mono"
+                            value={selectedEmpresa.regraPrecoCanal?.valorDependenteMensal ?? ""}
+                            onChange={(e) => {
+                              const val = parseFloat(e.target.value) || 0;
+                              const currentRegra = selectedEmpresa.regraPrecoCanal || {};
+                              handleUpdateEmpresaProperty(selectedEmpresa.id, "regraPrecoCanal", {
+                                ...currentRegra,
+                                valorDependenteMensal: val,
+                              });
+                            }}
+                          />
+                          <span className="text-[10px] text-forest/60">Custo base mensal por dependente ativo</span>
+                        </div>
+
+                        <div className="flex flex-col gap-1 bg-white p-3.5 rounded-xl border border-purple-200 shadow-2xs">
+                          <label className="font-bold uppercase text-forest/70 text-[10px]">
+                            Dia de Corte do Faturamento
+                          </label>
+                          <input
+                            type="number"
+                            min="1"
+                            max="31"
+                            placeholder="30"
+                            className="text-sm bg-white border border-soft px-3 py-2 rounded-lg font-semibold text-forest focus:outline-none focus:border-sun-dark font-mono"
+                            value={selectedEmpresa.regraPrecoCanal?.diaCorteMensal ?? 30}
+                            onChange={(e) => {
+                              const val = parseInt(e.target.value, 10) || 30;
+                              const currentRegra = selectedEmpresa.regraPrecoCanal || {};
+                              handleUpdateEmpresaProperty(selectedEmpresa.id, "regraPrecoCanal", {
+                                ...currentRegra,
+                                diaCorteMensal: val,
+                              });
+                            }}
+                          />
+                          <span className="text-[10px] text-forest/60">Dia do mês para cálculo do lote de vidas</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
 
                   {/* Bloco de Regras de Precificação por Volume / Escalonamento do Contrato */}
@@ -23606,55 +23930,167 @@ export function DashboardView({
                               <th className="p-3 text-right">Valor por Vida</th>
                               <th className="p-3 text-right">Total Fatura</th>
                               <th className="p-3 text-center">Vencimento</th>
+                              <th className="p-3 text-center">Nota Fiscal</th>
+                              <th className="p-3 text-center">Comprovante RH</th>
                               <th className="p-3 text-center">Status de Liquidação</th>
                               <th className="p-3 text-center">Ações</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-soft">
-                            {historicoFaturas.map((fat) => (
-                              <tr key={fat.id} className="hover:bg-warm/20">
-                                <td className="p-3 font-bold text-forest">Competência {fat.competencia}</td>
-                                <td className="p-3 text-forest/70">
-                                  {fat.dataFechamento ? new Date(fat.dataFechamento).toLocaleDateString("pt-BR") : "—"}
-                                </td>
-                                <td className="p-3 text-center font-bold text-forest">{fat.quantidadeVidasFechamento} vidas</td>
-                                <td className="p-3 text-right font-mono">R$ {(fat.valorPorVida || 18).toFixed(2)}</td>
-                                <td className="p-3 text-right font-black font-mono text-forest">
-                                  R$ {fat.valorTotal.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-                                </td>
-                                <td className="p-3 text-center font-semibold text-forest/80">{fat.dataVencimento}</td>
-                                <td className="p-3 text-center">
-                                  <select
-                                    value={fat.status}
-                                    onChange={(e) => handleAtualizarStatusFaturaAdmin(fat.id, e.target.value as StatusFatura)}
-                                    className={`px-2 py-1 rounded-lg text-[10px] font-extrabold uppercase outline-none cursor-pointer border ${
-                                      fat.status === "pago"
-                                        ? "bg-emerald-100 text-emerald-900 border-emerald-300"
-                                        : fat.status === "faturado"
-                                        ? "bg-amber-100 text-amber-900 border-amber-300"
-                                        : fat.status === "cancelado"
-                                        ? "bg-red-100 text-red-900 border-red-300"
-                                        : "bg-purple-100 text-purple-900 border-purple-300"
-                                    }`}
-                                  >
-                                    <option value="previsto">Previsto</option>
-                                    <option value="faturado">Faturado / Aberto</option>
-                                    <option value="pago">Liquidado / Pago ✅</option>
-                                    <option value="cancelado">Cancelado ❌</option>
-                                  </select>
-                                </td>
-                                <td className="p-3 text-center">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleExcluirFaturaHistoricoAdmin(fat.id)}
-                                    className="p-1 text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                                    title="Excluir Registro de Fechamento"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </td>
-                              </tr>
-                            ))}
+                            {historicoFaturas.map((fat) => {
+                              const nfPend = isFaturaComNfPendente(fat);
+                              const compPend = isFaturaComComprovantePendenteConferencia(fat);
+                              const temNf = Boolean(fat.nfAnexoId || fat.nfUrl);
+                              const temComprovante =
+                                Boolean(fat.comprovanteAnexoId || fat.comprovanteUrl || fat.comprovanteTransacaoId) ||
+                                fat.comprovanteStatus === "enviado" ||
+                                fat.comprovanteStatus === "conferido" ||
+                                fat.comprovanteStatus === "removido_apos_conferencia";
+
+                              return (
+                                <tr key={fat.id} className="hover:bg-warm/20">
+                                  <td className="p-3 font-bold text-forest">
+                                    <div>Competência {fat.competencia}</div>
+                                    {fat.fechadoOrigem && (
+                                      <span className="text-[10px] font-medium text-forest/55">
+                                        {fat.fechadoOrigem === "portal_rh" ? "Fechado no Portal RH" : "Fechado pela Gestão"}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="p-3 text-forest/70">
+                                    {fat.dataFechamento ? new Date(fat.dataFechamento).toLocaleDateString("pt-BR") : "—"}
+                                  </td>
+                                  <td className="p-3 text-center font-bold text-forest">{fat.quantidadeVidasFechamento} vidas</td>
+                                  <td className="p-3 text-right font-mono">R$ {(fat.valorPorVida || 18).toFixed(2)}</td>
+                                  <td className="p-3 text-right font-black font-mono text-forest">
+                                    R$ {fat.valorTotal.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                                  </td>
+                                  <td className="p-3 text-center font-semibold text-forest/80">{fat.dataVencimento}</td>
+                                  <td className="p-3 text-center">
+                                    <div className="flex flex-col items-center gap-1">
+                                      {temNf || fat.nfStatus === "emitida" ? (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-900 border border-emerald-200">
+                                          NF Emitida{fat.nfNumero ? ` #${fat.nfNumero}` : ""}
+                                        </span>
+                                      ) : fat.nfStatus === "dispensada" ? (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                                          Dispensada
+                                        </span>
+                                      ) : nfPend ? (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-200 flex items-center gap-1">
+                                          <AlertTriangle className="w-3 h-3" /> Pendente Emissão
+                                        </span>
+                                      ) : (
+                                        <span className="text-[10px] text-forest/50">—</span>
+                                      )}
+
+                                      <div className="flex items-center gap-1 flex-wrap justify-center">
+                                        {fat.nfAnexoId && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleAbrirAnexoAdmin({
+                                                key: `adm-nf-${fat.id}`,
+                                                anexoId: fat.nfAnexoId,
+                                                fileName: fat.nfArquivoNome || `NF_${fat.competencia}.pdf`,
+                                                download: false,
+                                              })
+                                            }
+                                            disabled={openingAnexoAdminKey === `adm-nf-${fat.id}`}
+                                            className="px-1.5 py-0.5 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200 rounded text-[10px] font-bold cursor-pointer"
+                                            title="Visualizar arquivo da NF"
+                                          >
+                                            Ver
+                                          </button>
+                                        )}
+                                        {fat.nfUrl && (
+                                          <a
+                                            href={fat.nfUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="px-1.5 py-0.5 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200 rounded text-[10px] font-bold"
+                                            title="Abrir link da NF"
+                                          >
+                                            Link
+                                          </a>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenNfModalAdmin(fat)}
+                                          className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer transition-colors ${
+                                            nfPend
+                                              ? "bg-forest text-white hover:bg-forest/90"
+                                              : "bg-warm hover:bg-soft text-forest border border-soft"
+                                          }`}
+                                        >
+                                          {temNf ? "Editar NF" : "Anexar / Linkar NF"}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td className="p-3 text-center">
+                                    <div className="flex flex-col items-center gap-1">
+                                      {compPend ? (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
+                                          Conferir Comprovante
+                                        </span>
+                                      ) : fat.comprovanteStatus === "conferido" ? (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-200">
+                                          Conferido
+                                        </span>
+                                      ) : fat.comprovanteStatus === "removido_apos_conferencia" ? (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                                          Conferido (arq. limpo)
+                                        </span>
+                                      ) : (
+                                        <span className="text-[10px] text-forest/50">Aguardando RH</span>
+                                      )}
+
+                                      {temComprovante && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setComprovanteDetailFaturaAdmin(fat)}
+                                          className="px-2 py-0.5 bg-white hover:bg-warm text-forest border border-soft rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Paperclip className="w-3 h-3 text-blue-700" />
+                                          <span>Abrir Detalhes</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="p-3 text-center">
+                                    <select
+                                      value={fat.status}
+                                      onChange={(e) => handleAtualizarStatusFaturaAdmin(fat.id, e.target.value as StatusFatura)}
+                                      className={`px-2 py-1 rounded-lg text-[10px] font-extrabold uppercase outline-none cursor-pointer border ${
+                                        fat.status === "pago"
+                                          ? "bg-emerald-100 text-emerald-900 border-emerald-300"
+                                          : fat.status === "faturado"
+                                          ? "bg-amber-100 text-amber-900 border-amber-300"
+                                          : fat.status === "cancelado"
+                                          ? "bg-red-100 text-red-900 border-red-300"
+                                          : "bg-purple-100 text-purple-900 border-purple-300"
+                                      }`}
+                                    >
+                                      <option value="previsto">Previsto</option>
+                                      <option value="faturado">Faturado / Aberto</option>
+                                      <option value="pago">Liquidado / Pago ✅</option>
+                                      <option value="cancelado">Cancelado ❌</option>
+                                    </select>
+                                  </td>
+                                  <td className="p-3 text-center">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleExcluirFaturaHistoricoAdmin(fat.id)}
+                                      className="p-1 text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                                      title="Excluir Registro de Fechamento"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -23817,6 +24253,430 @@ export function DashboardView({
             Fechar Ficha
           </button>
         </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Admin: Anexar / Linkar Nota Fiscal da Competência */}
+      {showNfModalAdmin && selectedEmpresa && nfAlvoFaturaAdmin && (
+        <div className="fixed inset-0 z-[75] flex items-center justify-center px-4 bg-forest/45 backdrop-blur-sm py-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl border border-soft overflow-hidden my-8 animate-in zoom-in-95">
+            <div className="px-6 py-4 border-b border-soft bg-warm/50 flex items-center justify-between">
+              <div>
+                <h3 className="font-serif text-base font-bold text-forest">
+                  Nota Fiscal — Competência {nfAlvoFaturaAdmin.competencia}
+                </h3>
+                <p className="text-[11px] text-forest/65">
+                  {selectedEmpresa.razaoSocial || selectedEmpresa.nomeEmpresa} • R${" "}
+                  {Number(nfAlvoFaturaAdmin.valorTotal || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNfModalAdmin(false);
+                  setNfAlvoFaturaAdmin(null);
+                }}
+                className="p-1.5 text-forest/60 hover:text-forest rounded-xl hover:bg-warm cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const linkLimpo = nfUrlFormAdmin.trim();
+                if (linkLimpo && !/^https?:\/\//i.test(linkLimpo)) {
+                  showToast("Informe um link válido começando com http:// ou https://.", "error");
+                  return;
+                }
+                if (
+                  nfStatusFormAdmin === "emitida" &&
+                  !nfFileProcessadoAdmin &&
+                  !nfAlvoFaturaAdmin.nfAnexoId &&
+                  !linkLimpo
+                ) {
+                  showToast("Anexe o arquivo da NF ou informe o link externo para disponibilizar ao RH.", "error");
+                  return;
+                }
+
+                try {
+                  setIsSalvandoNfAdmin(true);
+                  const autor = profile?.name || profile?.nome || "Gestão AcolheMente";
+                  let nfAnexoId = nfAlvoFaturaAdmin.nfAnexoId;
+                  let nfArquivoNome = nfAlvoFaturaAdmin.nfArquivoNome;
+                  let nfArquivoMime = nfAlvoFaturaAdmin.nfArquivoMime;
+                  let nfArquivoTamanhoBytes = nfAlvoFaturaAdmin.nfArquivoTamanhoBytes;
+
+                  if (nfFileProcessadoAdmin) {
+                    nfAnexoId = await salvarFaturaAnexoFirestore({
+                      empresaId: selectedEmpresa.id,
+                      faturaId: nfAlvoFaturaAdmin.id,
+                      competencia: nfAlvoFaturaAdmin.competencia,
+                      tipo: "nf",
+                      file: nfFileProcessadoAdmin,
+                      uploadedBy: autor,
+                    });
+                    nfArquivoNome = nfFileProcessadoAdmin.fileName;
+                    nfArquivoMime = nfFileProcessadoAdmin.mimeType;
+                    nfArquivoTamanhoBytes = nfFileProcessadoAdmin.sizeBytes;
+                  }
+
+                  const agoraIso = new Date().toISOString();
+                  const hists = getHistoricoFaturasEmpresa(selectedEmpresa);
+                  const novoHistorico = hists.map((f) => {
+                    if (f.id !== nfAlvoFaturaAdmin.id) return f;
+                    return {
+                      ...f,
+                      nfStatus: nfStatusFormAdmin,
+                      nfNumero: nfNumeroFormAdmin.trim() || undefined,
+                      nfEmitidaEm: nfEmitidaEmFormAdmin || agoraIso.split("T")[0],
+                      nfUrl: linkLimpo || undefined,
+                      nfAnexoId: nfStatusFormAdmin === "dispensada" ? undefined : nfAnexoId,
+                      nfArquivoNome: nfStatusFormAdmin === "dispensada" ? undefined : nfArquivoNome,
+                      nfArquivoMime: nfStatusFormAdmin === "dispensada" ? undefined : nfArquivoMime,
+                      nfArquivoTamanhoBytes: nfStatusFormAdmin === "dispensada" ? undefined : nfArquivoTamanhoBytes,
+                      nfDisponibilizadaEm: agoraIso,
+                      nfDisponibilizadaPor: autor,
+                      nfObservacao: nfObsFormAdmin.trim() || undefined,
+                    };
+                  });
+
+                  await handleUpdateEmpresaProperties(selectedEmpresa.id, {
+                    historicoFaturas: novoHistorico,
+                    faturamentoConfig: {
+                      ...(selectedEmpresa.faturamentoConfig || {}),
+                      historicoFaturas: novoHistorico,
+                    },
+                  });
+
+                  setShowNfModalAdmin(false);
+                  setNfAlvoFaturaAdmin(null);
+                  showToast(
+                    nfStatusFormAdmin === "emitida"
+                      ? "Nota Fiscal disponibilizada no Portal do RH e alerta concluído!"
+                      : "Status da Nota Fiscal atualizado com sucesso!",
+                    "success"
+                  );
+                } catch (err: any) {
+                  showToast(err?.message || "Erro ao salvar Nota Fiscal.", "error");
+                } finally {
+                  setIsSalvandoNfAdmin(false);
+                }
+              }}
+              className="p-6 space-y-4 text-xs"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-forest/80 mb-1">Status da NF</label>
+                  <select
+                    value={nfStatusFormAdmin}
+                    onChange={(e) => setNfStatusFormAdmin(e.target.value as StatusNotaFiscalFatura)}
+                    className="w-full px-3 py-2 bg-warm/30 border border-soft rounded-xl font-bold text-forest outline-none focus:border-forest"
+                  >
+                    <option value="emitida">Emitida (Disponível ao RH)</option>
+                    <option value="pendente_emissao">Pendente de Emissão</option>
+                    <option value="dispensada">Dispensada / Sem NF</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-forest/80 mb-1">Número da NF</label>
+                  <input
+                    type="text"
+                    value={nfNumeroFormAdmin}
+                    onChange={(e) => setNfNumeroFormAdmin(e.target.value)}
+                    placeholder="Ex: 000412"
+                    className="w-full px-3 py-2 bg-warm/30 border border-soft rounded-xl font-mono text-forest outline-none focus:border-forest"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-forest/80 mb-1">Data de Emissão</label>
+                  <input
+                    type="date"
+                    value={nfEmitidaEmFormAdmin}
+                    onChange={(e) => setNfEmitidaEmFormAdmin(e.target.value)}
+                    className="w-full px-3 py-2 bg-warm/30 border border-soft rounded-xl text-forest outline-none focus:border-forest"
+                  />
+                </div>
+              </div>
+
+              {nfStatusFormAdmin !== "dispensada" && (
+                <>
+                  <div className="bg-warm/35 p-3.5 rounded-2xl border border-soft space-y-2">
+                    <label className="block font-bold text-forest">
+                      Upload do Arquivo da NF (PDF até 550 KB ou Imagem comprimida)
+                    </label>
+                    <label className="flex items-center justify-center gap-2 w-full py-2.5 px-4 bg-white hover:bg-emerald-50 border-2 border-dashed border-forest/25 hover:border-forest rounded-xl cursor-pointer transition-colors font-bold text-forest">
+                      <Upload className="w-4 h-4 text-emerald-700" />
+                      <span>
+                        {isProcessandoNfAdmin
+                          ? "Processando arquivo..."
+                          : nfFileProcessadoAdmin
+                            ? `Selecionado: ${nfFileProcessadoAdmin.fileName}`
+                            : "Selecionar PDF ou imagem da NF"}
+                      </span>
+                      <input
+                        type="file"
+                        accept="application/pdf,.pdf,image/*"
+                        disabled={isProcessandoNfAdmin}
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          try {
+                            setIsProcessandoNfAdmin(true);
+                            const proc = await processarArquivoFaturaAnexo(file);
+                            setNfFileProcessadoAdmin(proc);
+                            setNfStatusFormAdmin("emitida");
+                            showToast(`Arquivo pronto (${formatBytesCompact(proc.sizeBytes)}).`, "success");
+                          } catch (err: any) {
+                            showToast(err?.message || "Erro ao processar arquivo.", "error");
+                          } finally {
+                            setIsProcessandoNfAdmin(false);
+                            e.target.value = "";
+                          }
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+                    {nfAlvoFaturaAdmin.nfAnexoId && !nfFileProcessadoAdmin && (
+                      <div className="text-[11px] text-emerald-800 bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200 flex items-center justify-between">
+                        <span>Arquivo atual: <strong>{nfAlvoFaturaAdmin.nfArquivoNome || "NF anexada"}</strong></span>
+                        <span className="font-mono">{formatBytesCompact(nfAlvoFaturaAdmin.nfArquivoTamanhoBytes)}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-forest/80 mb-1">
+                      Link Externo da NF (Prefeitura / NFe / Drive)
+                    </label>
+                    <input
+                      type="url"
+                      value={nfUrlFormAdmin}
+                      onChange={(e) => setNfUrlFormAdmin(e.target.value)}
+                      placeholder="https://nfe.prefeitura... ou https://drive.google.com/..."
+                      className="w-full px-3 py-2 bg-warm/30 border border-soft rounded-xl text-forest outline-none focus:border-forest"
+                    />
+                  </div>
+                </>
+              )}
+
+              <div>
+                <label className="block font-bold text-forest/80 mb-1">Observação (opcional)</label>
+                <textarea
+                  rows={2}
+                  value={nfObsFormAdmin}
+                  onChange={(e) => setNfObsFormAdmin(e.target.value)}
+                  placeholder="Ex: Emitida com retenção conforme contrato."
+                  className="w-full px-3 py-2 bg-warm/30 border border-soft rounded-xl text-forest outline-none focus:border-forest resize-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-soft">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNfModalAdmin(false);
+                    setNfAlvoFaturaAdmin(null);
+                  }}
+                  className="px-4 py-2 bg-warm hover:bg-soft text-forest font-bold rounded-xl cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSalvandoNfAdmin || isProcessandoNfAdmin}
+                  className="px-5 py-2 bg-forest hover:bg-forest/90 text-white font-bold rounded-xl flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-sun" />
+                  <span>{isSalvandoNfAdmin ? "Salvando..." : "Salvar e Disponibilizar"}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Admin: Conferência de Comprovante Enviado pelo RH */}
+      {comprovanteDetailFaturaAdmin && selectedEmpresa && (
+        <div className="fixed inset-0 z-[75] flex items-center justify-center px-4 bg-forest/45 backdrop-blur-sm py-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl border border-soft overflow-hidden my-8 animate-in zoom-in-95">
+            <div className="px-6 py-4 border-b border-soft bg-warm/50 flex items-center justify-between">
+              <div>
+                <h3 className="font-serif text-base font-bold text-forest">
+                  Conferência de Comprovante — {comprovanteDetailFaturaAdmin.competencia}
+                </h3>
+                <p className="text-[11px] text-forest/65">
+                  {selectedEmpresa.razaoSocial || selectedEmpresa.nomeEmpresa} • R${" "}
+                  {Number(comprovanteDetailFaturaAdmin.valorTotal || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setComprovanteDetailFaturaAdmin(null)}
+                className="p-1.5 text-forest/60 hover:text-forest rounded-xl hover:bg-warm cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              <div className="bg-warm/40 p-4 rounded-2xl border border-soft space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-forest/65 font-semibold">Modo de envio:</span>
+                  <strong className="uppercase text-forest">
+                    {comprovanteDetailFaturaAdmin.comprovanteModo === "link"
+                      ? "Link Externo"
+                      : comprovanteDetailFaturaAdmin.comprovanteModo === "transacao"
+                        ? "Dados PIX / Transação"
+                        : "Arquivo Comprimido"}
+                  </strong>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-forest/65 font-semibold">Data informada:</span>
+                  <strong className="text-forest">{comprovanteDetailFaturaAdmin.dataPagamento || "—"}</strong>
+                </div>
+                {comprovanteDetailFaturaAdmin.comprovanteBanco && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-forest/65 font-semibold">Banco / Instituição:</span>
+                    <strong className="text-forest">{comprovanteDetailFaturaAdmin.comprovanteBanco}</strong>
+                  </div>
+                )}
+                {comprovanteDetailFaturaAdmin.comprovanteTransacaoId && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-forest/65 font-semibold">ID Transação / PIX:</span>
+                    <strong className="font-mono text-forest break-all text-right">
+                      {comprovanteDetailFaturaAdmin.comprovanteTransacaoId}
+                    </strong>
+                  </div>
+                )}
+                {comprovanteDetailFaturaAdmin.comprovanteEnviadoPor && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-forest/65 font-semibold">Enviado por:</span>
+                    <span className="text-forest">{comprovanteDetailFaturaAdmin.comprovanteEnviadoPor}</span>
+                  </div>
+                )}
+                {comprovanteDetailFaturaAdmin.comprovanteObservacao && (
+                  <div className="pt-2 border-t border-soft text-forest/80">
+                    <span className="block text-[10px] font-bold uppercase text-forest/55">Observação do RH</span>
+                    <p className="mt-0.5">{comprovanteDetailFaturaAdmin.comprovanteObservacao}</p>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {comprovanteDetailFaturaAdmin.comprovanteAnexoId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const hist = getHistoricoFaturasEmpresa(selectedEmpresa);
+                      const fatAtual = hist.find((x) => x.id === comprovanteDetailFaturaAdmin.id) || comprovanteDetailFaturaAdmin;
+                      handleAbrirAnexoAdmin({
+                        key: `detail-comp-${fatAtual.id}`,
+                        anexoId: fatAtual.comprovanteAnexoId,
+                        fileName: fatAtual.comprovanteNome || `Comprovante_${fatAtual.competencia}`,
+                        download: false,
+                      });
+                    }}
+                    className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                  >
+                    <Eye className="w-4 h-4" />
+                    <span>Abrir Comprovante Anexado</span>
+                  </button>
+                )}
+
+                {comprovanteDetailFaturaAdmin.comprovanteUrl && (
+                  <a
+                    href={comprovanteDetailFaturaAdmin.comprovanteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 rounded-xl font-bold flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>Acessar Link do Comprovante</span>
+                  </a>
+                )}
+
+                {comprovanteDetailFaturaAdmin.status !== "pago" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const hist = getHistoricoFaturasEmpresa(selectedEmpresa);
+                      const fatAtual = hist.find((x) => x.id === comprovanteDetailFaturaAdmin.id) || comprovanteDetailFaturaAdmin;
+                      const historicoAtualizado = hist.map((f) => {
+                        if (f.id !== fatAtual.id) return f;
+                        return {
+                          ...f,
+                          status: "pago" as StatusFatura,
+                          dataPagamento: f.dataPagamento || new Date().toISOString().split("T")[0],
+                          comprovanteStatus: "conferido" as const,
+                          comprovanteConferidoEm: new Date().toISOString(),
+                          comprovanteConferidoPor: profile?.name || profile?.nome || "Gestão",
+                        };
+                      });
+                      handleUpdateEmpresaProperties(selectedEmpresa.id, {
+                        historicoFaturas: historicoAtualizado,
+                        faturamentoConfig: {
+                          ...(selectedEmpresa.faturamentoConfig || {}),
+                          historicoFaturas: historicoAtualizado,
+                        },
+                      });
+                      setComprovanteDetailFaturaAdmin(
+                        historicoAtualizado.find((x) => x.id === fatAtual.id) || null
+                      );
+                      showToast("Pagamento conferido e fatura marcada como Liquidada / Pago!", "success");
+                    }}
+                    className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                  >
+                    <CheckCircle2 className="w-4 h-4 text-sun" />
+                    <span>Confirmar Pagamento (Pago)</span>
+                  </button>
+                )}
+              </div>
+
+              {comprovanteDetailFaturaAdmin.status === "pago" && comprovanteDetailFaturaAdmin.comprovanteAnexoId && (
+                <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl flex items-center justify-between gap-3">
+                  <span className="text-[11px] text-emerald-900">
+                    Fatura já liquidada. Deseja remover o arquivo pesado ({formatBytesCompact(comprovanteDetailFaturaAdmin.comprovanteTamanhoBytes)}) mantendo o registro?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const hist = getHistoricoFaturasEmpresa(selectedEmpresa);
+                      const fatAtual = hist.find((x) => x.id === comprovanteDetailFaturaAdmin.id) || comprovanteDetailFaturaAdmin;
+                      if (fatAtual.comprovanteAnexoId) {
+                        await removerAnexoFaturaFirestore(fatAtual.comprovanteAnexoId);
+                        const novoHistorico = hist.map((f) =>
+                          f.id === fatAtual.id
+                            ? {
+                                ...f,
+                                comprovanteAnexoId: undefined,
+                                comprovanteTamanhoBytes: undefined,
+                                comprovanteStatus: "removido_apos_conferencia" as const,
+                              }
+                            : f
+                        );
+                        await handleUpdateEmpresaProperties(selectedEmpresa.id, {
+                          historicoFaturas: novoHistorico,
+                          faturamentoConfig: {
+                            ...(selectedEmpresa.faturamentoConfig || {}),
+                            historicoFaturas: novoHistorico,
+                          },
+                        });
+                        setComprovanteDetailFaturaAdmin(
+                          novoHistorico.find((x) => x.id === fatAtual.id) || null
+                        );
+                        showToast("Arquivo excluído para liberar espaço no banco; histórico preservado.", "success");
+                      }
+                    }}
+                    className="px-2.5 py-1.5 bg-white hover:bg-red-50 text-red-700 border border-red-200 rounded-lg font-bold text-[10px] shrink-0 cursor-pointer"
+                  >
+                    Limpar Arquivo
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

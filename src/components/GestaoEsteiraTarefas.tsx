@@ -46,6 +46,11 @@ import {
   enviarMensagemAniversarioPaciente,
   marcarAniversarioEnviadoManualmente,
 } from "../lib/birthdayReminderService";
+import {
+  getHistoricoFaturasEmpresa,
+  isFaturaComComprovantePendenteConferencia,
+  isFaturaComNfPendente,
+} from "../utils/faturaAnexos";
 
 export type DemandType = "alert" | "pendency" | "task" | "message" | "birthday";
 
@@ -94,7 +99,7 @@ interface GestaoEsteiraTarefasProps {
   onMarkAllEntityTreated: (itemIds: string[]) => void;
   onSelectAcolhimento: (card: any) => void;
   onSelectProfissional: (prof: any) => void;
-  onSelectEmpresa: (empresa: any) => void;
+  onSelectEmpresa: (empresa: any, targetTab?: "empresa" | "colaboradores" | "faturamento" | "carteira") => void;
   onNavigateToTab: (tab: any) => void;
   onShowToast?: (msg: string, type?: "success" | "error" | "info") => void;
   formatDateSafely: (val: any) => string;
@@ -540,6 +545,55 @@ export function GestaoEsteiraTarefas({
         });
       }
 
+      // 3.1 Alertas Financeiros Corporativos: Emissão de NF ao congelar e Comprovante aguardando conferência
+      const histFaturas = getHistoricoFaturasEmpresa(e);
+      histFaturas.forEach((fat) => {
+        const valorFmt = Number(fat.valorTotal || 0).toLocaleString("pt-BR", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        });
+
+        if (isFaturaComNfPendente(fat)) {
+          const nfAlertId = `emp-nf-pendente-${e.id}-${fat.id}`;
+          const nfTime = getMillisVal(fat.nfAlertaGeradoEm || fat.dataFechamento || e.updatedAt || baseTime);
+          items.push({
+            id: nfAlertId,
+            type: "alert",
+            title: `Emitir NF — Competência ${fat.competencia} (R$ ${valorFmt})`,
+            desc: `Fechamento congelado ${
+              fat.fechadoOrigem === "portal_rh" ? "pelo RH no Portal" : "pela Gestão"
+            } (${fat.quantidadeVidasFechamento || 0} vidas • Venc.: ${
+              fat.dataVencimento || "N/D"
+            }). Emita a Nota Fiscal e anexe o arquivo ou link no financeiro da empresa.`,
+            date: formatDateTimeSafely(fat.nfAlertaGeradoEm || fat.dataFechamento || nfTime),
+            timestamp: nfTime,
+            treated: treatedItemIds.has(nfAlertId),
+            priority: "alta",
+          });
+        }
+
+        if (isFaturaComComprovantePendenteConferencia(fat)) {
+          const compAlertId = `emp-comprovante-conf-${e.id}-${fat.id}`;
+          const compTime = getMillisVal(fat.comprovanteEnviadoEm || e.updatedAt || baseTime);
+          const modoDesc =
+            fat.comprovanteModo === "link"
+              ? "Link externo informado"
+              : fat.comprovanteModo === "transacao"
+                ? `Dados PIX/Transação${fat.comprovanteTransacaoId ? ` (${fat.comprovanteTransacaoId})` : ""}`
+                : `Arquivo anexado (${fat.comprovanteNome || "comprovante"})`;
+          items.push({
+            id: compAlertId,
+            type: "alert",
+            title: `Conferir Comprovante — Competência ${fat.competencia} (R$ ${valorFmt})`,
+            desc: `O RH registrou o pagamento (${modoDesc}). Confira o comprovante no financeiro da empresa e altere o status manualmente para Liquidado / Pago.`,
+            date: formatDateTimeSafely(fat.comprovanteEnviadoEm || compTime),
+            timestamp: compTime,
+            treated: treatedItemIds.has(compAlertId),
+            priority: "alta",
+          });
+        }
+      });
+
       const untreatedItems = items.filter((it) => !it.treated);
       if (untreatedItems.length > 0) {
         untreatedItems.sort((x, y) => x.timestamp - y.timestamp);
@@ -926,7 +980,10 @@ export function GestaoEsteiraTarefas({
     } else if (card.entityType === "profissional") {
       onSelectProfissional(card.entityRawObj);
     } else if (card.entityType === "empresa") {
-      onSelectEmpresa(card.entityRawObj);
+      const hasFinanceiroAlert = card.items.some(
+        (it) => it.id.startsWith("emp-nf-pendente-") || it.id.startsWith("emp-comprovante-conf-")
+      );
+      onSelectEmpresa(card.entityRawObj, hasFinanceiroAlert ? "faturamento" : undefined);
     } else if (card.entityType === "apoio_solidario" || card.entityType === "doacao") {
       onNavigateToTab("doacoes");
     } else if (card.entityType === "compliance") {

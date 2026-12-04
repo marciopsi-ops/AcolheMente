@@ -110,6 +110,50 @@ service cloud.firestore {
       allow create, read, update, delete: if true;
     }
 
+    function isValidEmpresaFaturaAnexo(data) {
+      return data.keys().hasAll([
+               'empresaId',
+               'faturaId',
+               'competencia',
+               'tipo',
+               'fileName',
+               'mimeType',
+               'sizeBytes',
+               'dataUrl',
+               'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'empresaId',
+               'faturaId',
+               'competencia',
+               'tipo',
+               'fileName',
+               'mimeType',
+               'sizeBytes',
+               'dataUrl',
+               'uploadedBy',
+               'createdAt'
+             ]) &&
+             data.empresaId is string && data.empresaId.size() >= 1 && data.empresaId.size() <= 128 &&
+             data.faturaId is string && data.faturaId.size() >= 1 && data.faturaId.size() <= 128 &&
+             data.competencia is string && data.competencia.size() >= 1 && data.competencia.size() <= 40 &&
+             data.tipo in ['nf', 'comprovante'] &&
+             data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
+             data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 100 &&
+             data.sizeBytes is number && data.sizeBytes > 0 && data.sizeBytes <= 850000 &&
+             data.dataUrl is string && data.dataUrl.size() >= 20 && data.dataUrl.size() <= 850000 &&
+             data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 50 &&
+             (!('uploadedBy' in data) || (data.uploadedBy is string && data.uploadedBy.size() <= 150));
+    }
+
+    // Anexos compactos de NF e Comprovantes de Pagamento Corporativo
+    match /empresa_fatura_anexos/{anexoId} {
+      allow get: if isValidId(anexoId);
+      allow list: if isSignedIn() && (isMaster() || isTriagem());
+      allow create, update: if isValidId(anexoId) && isValidEmpresaFaturaAnexo(request.resource.data);
+      allow delete: if isSignedIn() && isValidId(anexoId) && (isMaster() || isTriagem());
+    }
+
     // Leads Faculdades e Clínicas-Escola
     match /faculdade_leads/{leadId} {
       allow create, read, update, delete: if true;
