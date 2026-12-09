@@ -355,3 +355,58 @@ export async function sendTrialExpiredCheckoutEmail(
   }
 }
 
+// 8. Dependent Pending RH Approval Email to RH / Empresa
+export async function sendDependentPendingRhEmail(
+  rhEmail: string,
+  empresaNome: string,
+  titularNome: string,
+  dependenteNome: string,
+  parentesco: string,
+  dependenteCpf: string
+) {
+  const subject = `AcolheMente - Novo Dependente Pendente de Aprovação RH (${empresaNome})`;
+  const html = `
+    <h3 style="font-family: 'Georgia', serif; font-size: 20px; color: #1e352f; margin-top: 0;">Olá, Equipe de RH da ${empresaNome}!</h3>
+    <p>O(a) colaborador(a) titular <strong>${titularNome}</strong> cadastrou um novo dependente para inclusão no convênio corporativo de saúde mental:</p>
+    
+    <div style="background-color: #f7f5f0; border: 1px solid #e2ded5; border-radius: 14px; padding: 18px; margin: 20px 0; font-size: 14px; color: #1e352f;">
+      <ul style="margin: 0; padding-left: 18px;">
+        <li style="margin-bottom: 6px;"><strong>Dependente:</strong> ${dependenteNome}</li>
+        <li style="margin-bottom: 6px;"><strong>Parentesco:</strong> ${parentesco}</li>
+        <li style="margin-bottom: 6px;"><strong>CPF do Dependente:</strong> ${dependenteCpf}</li>
+        <li><strong>Status Atual:</strong> <span style="color: #b45309; font-weight: bold;">Pendente de Aprovação (Modelo 1)</span></li>
+      </ul>
+    </div>
+
+    <p>Para que o dependente possa acessar a vitrine de profissionais e utilizar o benefício subsidiado, é necessário acessar o <strong>Portal do RH</strong> na aba de Colaboradores e conferir/aprovar a inclusão.</p>
+  `;
+  await triggerEmail(rhEmail, subject, html, undefined, "dependente_pendente_rh");
+}
+
+// 9. Dependent Approved Email to Dependent
+export async function sendDependentApprovedEmail(
+  dependenteEmail: string,
+  dependenteNome: string,
+  empresaNome: string,
+  codigoAcesso: string
+) {
+  const linkVitrine = `${window.location.origin}/?view=acolhimento&via=corporativo&convenio=${encodeURIComponent(codigoAcesso)}`;
+  const subject = `AcolheMente - Cadastro de Dependente Aprovado pelo RH! (${empresaNome})`;
+  const html = `
+    <h3 style="font-family: 'Georgia', serif; font-size: 20px; color: #1e352f; margin-top: 0;">Parabéns, ${dependenteNome}!</h3>
+    <p>O RH da empresa <strong>${empresaNome}</strong> aprovou o seu cadastro como dependente no convênio corporativo de saúde mental do Projeto AcolheMente.</p>
+    
+    <div style="background-color: #f3f9f6; border: 1px solid #d1ebd8; border-radius: 14px; padding: 20px; margin: 20px 0; text-align: center;">
+      <p style="margin: 0 0 15px 0; font-size: 14px; color: #1b3d2b;">Seu acesso à vitrine de psicólogos e condições subsidiadas está liberado:</p>
+      <a href="${linkVitrine}" target="_blank" style="background-color: #1b3d2b; color: #ffffff; padding: 12px 24px; border-radius: 50px; text-decoration: none; font-weight: bold; font-size: 14px; display: inline-block;">
+        💚 Acessar Vitrine de Atendimento
+      </a>
+    </div>
+
+    <p style="font-size: 12px; color: #737c76;">Basta acessar o link acima, digitar o seu CPF e iniciar o seu acolhimento de forma 100% sigilosa.</p>
+  `;
+  await triggerEmail(dependenteEmail, subject, html, undefined, "dependente_aprovado");
+}
+
+
+

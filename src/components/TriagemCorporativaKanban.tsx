@@ -284,8 +284,27 @@ export const TriagemCorporativaKanban: React.FC<TriagemCorporativaKanbanProps> =
     return timeA - timeB;
   });
 
-  // Separação por colunas
-  const solicitacoes = fichasFiltradas.filter((f) => f.status === "solicitacao_servico");
+  // Separação por colunas (com deduplicação de solicitações repetidas para o mesmo colaborador / whatsapp)
+  const solicitacoesRaw = fichasFiltradas.filter((f) => f.status === "solicitacao_servico");
+  const solicitacoesMap = new Map<string, FichaBordoCorporativa>();
+  solicitacoesRaw.forEach((f) => {
+    const key = `${(f.colaboradorWhatsapp || "").replace(/\D/g, "")}_${f.empresaId || f.empresaNome || ""}`.toLowerCase();
+    if (!key || key === "_") {
+      solicitacoesMap.set(f.id, f);
+    } else {
+      const existing = solicitacoesMap.get(key);
+      if (!existing) {
+        solicitacoesMap.set(key, f);
+      } else {
+        const timeExisting = existing.createdAt?.toMillis?.() || new Date(existing.createdAt || 0).getTime();
+        const timeCurrent = f.createdAt?.toMillis?.() || new Date(f.createdAt || 0).getTime();
+        if (timeCurrent > timeExisting) {
+          solicitacoesMap.set(key, f);
+        }
+      }
+    }
+  });
+  const solicitacoes = Array.from(solicitacoesMap.values());
   const pacientesAtivos = fichasFiltradas.filter((f) => f.status === "paciente");
   const altas = fichasFiltradas.filter((f) => f.status === "alta");
   const interrupcoes = fichasFiltradas.filter((f) => f.status === "interrupcao");

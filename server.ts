@@ -1305,6 +1305,60 @@ async function startServer() {
     }
   });
 
+  // 10. AI Secretary Endpoint (@google/genai SDK)
+  app.post("/api/ai-secretary", async (req, res) => {
+    try {
+      const { prompt, mode, contextData } = req.body;
+      const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY || "";
+      if (!apiKey) {
+        return res.json({
+          success: false,
+          error: "Chave da API Gemini não configurada no servidor (GEMINI_API_KEY).",
+        });
+      }
+
+      const { GoogleGenAI } = await import("@google/genai");
+      const ai = new GoogleGenAI({ apiKey });
+
+      let systemInstruction = `Você é o Secretário IA especialista em suporte a psicólogos, psicanalistas e terapeutas na plataforma AcolheMente. 
+Seu papel é:
+- Guiar o profissional pelas funcionalidades da plataforma (Acolhimento, Agenda, Fichas de Pacientes, Documentos, Faturamento e Perfil).
+- Ajudar a configurar e otimizar o "Meu Perfil" profissional.
+- Transformar anotações livres, rascunhos ou tópicos soltos de sessões em textos clínicos objetivos, claros, bem formatados e éticos (em conformidade com normas do CFP e prontuários).
+- Manter tom acolhedor, profissional, discreto e empático.`;
+
+      if (mode === "documento") {
+        systemInstruction += `\nModo atual: Formatação de documento clínico (declaração, atestado, relatório ou evolução de prontuário). O usuário enviou anotações livres. Organize-as em um texto formal, estruturado e pronto para uso clínico.`;
+      } else if (mode === "perfil") {
+        systemInstruction += `\nModo atual: Otimização de perfil profissional. Analise as informações e sugira melhorias na bio, especialidades e apresentação pública.`;
+      } else if (mode === "navegacao") {
+        systemInstruction += `\nModo atual: Guia de navegação. Responda onde encontrar cada recurso na plataforma.`;
+      }
+
+      const fullPrompt = `${systemInstruction}\n\nContexto da sessão/dados: ${JSON.stringify(
+        contextData || {}
+      )}\n\nSolicitação do Profissional:\n${prompt}`;
+
+      const response = await ai.models.generateContent({
+        model: "gemini-3.5-flash-lite",
+        contents: fullPrompt,
+      });
+
+      const text = response.text || "Sem resposta gerada.";
+      return res.json({ success: true, text });
+    } catch (err: any) {
+      console.error("[AI Secretary Error]", err);
+      let errMsg = err?.message || "Erro ao processar solicitação com o Secretário IA.";
+      if (errMsg.includes("402") || errMsg.includes("RESOURCE_EXHAUSTED") || errMsg.includes("prepayment credits")) {
+        errMsg = "Os créditos do projeto de IA no Google AI Studio estão esgotados (Erro 402). Verifique o faturamento em ai.studio/projects ou utilize o modelo Flash Lite.";
+      }
+      return res.json({
+        success: false,
+        error: errMsg,
+      });
+    }
+  });
+
   // Guaranteed JSON response for unhandled /api/* routes (prevents returning SPA index.html to API fetch calls)
   app.all("/api/*", (req, res) => {
     res.json({

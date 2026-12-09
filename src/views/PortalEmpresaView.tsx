@@ -13,6 +13,7 @@ import {
 } from "firebase/firestore";
 import * as XLSX from "xlsx";
 import { db } from "../lib/firebase";
+import { FloatingSupportButton } from "../components/FloatingSupportButton";
 import {
   Building2,
   Globe,
@@ -6421,6 +6422,7 @@ export function PortalEmpresaView({
           </div>
         </div>
       )}
+      <FloatingSupportButton />
     </div>
   );
 }

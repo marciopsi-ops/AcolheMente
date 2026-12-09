@@ -40,7 +40,10 @@ export interface ColaboradorItem {
   titularVinculado?: string; // Nome ou CPF do titular (se dependente)
   parentesco?: string; // Cônjuge, Filho(a), etc
   observacoes?: string;
-  status?: string;
+  status?: string; // "ativo", "pendente_aprovacao_rh", "desligado"
+  aprovacaoStatus?: "pendente" | "aprovado" | "rejeitado";
+  criadoPorTitular?: boolean;
+  titularCpfCandidato?: string;
   desligado?: boolean;
   dataDesligamento?: string;
   motivoDesligamento?: string;

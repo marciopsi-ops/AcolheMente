@@ -13,6 +13,7 @@ import { EmpresaCatalogoManager } from "../components/EmpresaCatalogoManager";
 import { TriagemCorporativaKanban } from "../components/TriagemCorporativaKanban";
 import { EvolutionDiagnosticModal } from "../components/EvolutionDiagnosticModal";
 import { ContratoGeradorModal } from "../components/ContratoGeradorModal";
+import { AISecretaryWidget } from "../components/AISecretaryWidget";
 import {
   CategoriaEmpresa,
   CATEGORIAS_EMPRESA_CONFIG,
@@ -2553,6 +2554,7 @@ export function DashboardView({
     carrosselProfissionaisAtivo: true,
     carrosselEmpresasAtivo: true,
     metricasAtivas: true,
+    iaStatus: "ativado",
     taxaAssociativaMensal: "29,90",
     planosProfissionais: PLANOS_PROFISSIONAIS_PADRAO as PlanoProfissionalItem[],
     exibirPlanosProfissionais: false,
@@ -9793,6 +9795,33 @@ export function DashboardView({
                     <p className="text-xs text-forest/70 mb-2">
                       Ative ou desative recursos do portal de acordo com o momento estratégico do negócio.
                     </p>
+                    <div className="flex items-center justify-between p-4 bg-white border border-soft rounded-xl mt-2">
+                      <div className="flex flex-col gap-1 pr-4">
+                        <span className="text-sm font-bold text-forest flex items-center gap-2">
+                          <Sparkles className="w-4 h-4 text-sun" />
+                          <span>Assistente Elo IA (Secretário IA)</span>
+                        </span>
+                        <span className="text-xs text-forest/65">
+                          Controla a visibilidade e acesso ao assistente de inteligência artificial para os profissionais.
+                        </span>
+                      </div>
+                      <select
+                        value={globalConfigs.iaStatus || "ativado"}
+                        onChange={(e) =>
+                          handleUpdateConfiguracoesProperty(
+                            "iaStatus",
+                            e.target.value,
+                            true,
+                          )
+                        }
+                        className="px-3 py-2 rounded-xl border border-soft text-xs font-semibold bg-warm text-forest focus:outline-none focus:border-forest/40"
+                      >
+                        <option value="ativado">Ativado (Todos)</option>
+                        <option value="teste">Modo Teste (Apenas Gestor e Testadores)</option>
+                        <option value="desativado">Desativado (Oculto)</option>
+                      </select>
+                    </div>
+
                     <div className="flex items-center justify-between p-4 bg-white border border-soft rounded-xl mt-2">
                       <div className="flex flex-col gap-1 pr-4">
                         <span className="text-sm font-bold text-forest">Módulo de Doação de Sessões</span>
@@ -29548,6 +29577,14 @@ export function DashboardView({
           showToast={showToast}
         />
       )}
+
+      <AISecretaryWidget
+        userRole={currentRole}
+        userProfile={profile}
+        userEmail={user?.email || ""}
+        currentTabContext={activeTab}
+        showToast={showToast}
+      />
     </div>
   );
 }

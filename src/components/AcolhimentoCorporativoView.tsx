@@ -52,6 +52,7 @@ import {
   onSnapshot 
 } from "firebase/firestore";
 import { db } from "../lib/firebase";
+import { FloatingSupportButton } from "../components/FloatingSupportButton";
 import { formatProfessionalName } from "../utils/formatters";
 import { 
   CargoEmpresa, 
@@ -1070,8 +1071,17 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
         ? (temasLabels.length > 0 ? `[${temasLabels.join(" • ")}] ${triagemOutrasTexto.trim()}` : triagemOutrasTexto.trim())
         : temasLabels.join(" • ");
 
-      // 1. CRIAÇÃO DA FICHA DE BORDO NA TRIAGEM CORPORATIVA (status: solicitacao_servico)
-      const fichaRef = await addDoc(collection(db, "triagem_corporativa"), {
+      // 1. CRIAÇÃO OU ATUALIZAÇÃO DA FICHA DE BORDO NA TRIAGEM CORPORATIVA (status: solicitacao_servico)
+      const qExisting = query(
+        collection(db, "triagem_corporativa"),
+        where("empresaId", "==", empresaValidated.id),
+        where("colaboradorWhatsapp", "==", colaboradorWhatsapp.trim()),
+        where("status", "==", "solicitacao_servico")
+      );
+      const existingSnap = await getDocs(qExisting);
+
+      let fichaRefId = "";
+      const fichaPayload = {
         status: "solicitacao_servico",
         tipoAcolhimento: "corporativo",
         empresaId: empresaValidated.id,
@@ -1082,7 +1092,7 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
         dataNascimento: colaboradorDataNascimento.trim() || "",
         cargoId: selectedCargoId,
         cargoNome: cargoObj?.nome || "Colaborador",
-        beneficiarioTipo: beneficiarioTipo, // "titular" | "dependente"
+        beneficiarioTipo: beneficiarioTipo,
         dependenteInfo: beneficiarioTipo === "dependente" ? dependenteInfo.trim() : "",
         dependenteParentesco: beneficiarioTipo === "dependente" ? dependenteParentesco : "",
         servicoId: servObj?.servicoId || servicoId,
@@ -1102,24 +1112,47 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
         profissionalCrp: prof.crp || "",
         profissionalFoto: prof.foto || "",
         triagemAcessoId: triagemAcessoId || null,
-        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-        historico: [
-          {
-            data: new Date().toISOString(),
-            autor: "Colaborador",
-            acao: "Solicitação de Serviço criada ao contatar profissional via WhatsApp",
-            detalhes: `Profissional requisitado: ${prof.name}. Turno: ${turnoLabel}. Temas: ${temasLabels.join(", ") || queixaFinal}.`,
-          },
-        ],
-      });
+      };
+
+      if (!existingSnap.empty) {
+        const existingDoc = existingSnap.docs[0];
+        fichaRefId = existingDoc.id;
+        const prevHistorico = existingDoc.data().historico || [];
+        await updateDoc(doc(db, "triagem_corporativa", fichaRefId), {
+          ...fichaPayload,
+          historico: [
+            ...prevHistorico,
+            {
+              data: new Date().toISOString(),
+              autor: "Colaborador",
+              acao: "Solicitação de Serviço atualizada ao contatar profissional via WhatsApp",
+              detalhes: `Profissional requisitado: ${prof.name}. Turno: ${turnoLabel}. Temas: ${temasLabels.join(", ") || queixaFinal}.`,
+            },
+          ],
+        });
+      } else {
+        const newDocRef = await addDoc(collection(db, "triagem_corporativa"), {
+          ...fichaPayload,
+          createdAt: serverTimestamp(),
+          historico: [
+            {
+              data: new Date().toISOString(),
+              autor: "Colaborador",
+              acao: "Solicitação de Serviço criada ao contatar profissional via WhatsApp",
+              detalhes: `Profissional requisitado: ${prof.name}. Turno: ${turnoLabel}. Temas: ${temasLabels.join(", ") || queixaFinal}.`,
+            },
+          ],
+        });
+        fichaRefId = newDocRef.id;
+      }
 
       // Marca o registro de triagem inicial (etapa 2) como convertido em solicitação, caso exista na sessão
       if (triagemAcessoId) {
         try {
           await updateDoc(doc(db, "beneficio_acessos", triagemAcessoId), {
             convertidoEmSolicitacao: true,
-            triagemDocId: fichaRef.id,
+            triagemDocId: fichaRefId,
             profissionalId: prof.id,
             profissionalNome: prof.name,
             updatedAt: serverTimestamp(),
@@ -1154,7 +1187,7 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
         profissionalNome: prof.name,
         profissionalCrp: prof.crp || "",
         etapa: "solicitacao_whatsapp_enviada",
-        triagemDocId: fichaRef.id,
+        triagemDocId: fichaRefId,
         createdAt: serverTimestamp(),
       });
 
@@ -3212,6 +3245,7 @@ export function AcolhimentoCorporativoView({ onBackToSelection, onNavigate }: Ac
         </div>
       )}
 
+      <FloatingSupportButton />
     </div>
   );
 }
