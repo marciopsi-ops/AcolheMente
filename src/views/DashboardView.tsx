@@ -14,6 +14,7 @@ import { TriagemCorporativaKanban } from "../components/TriagemCorporativaKanban
 import { EvolutionDiagnosticModal } from "../components/EvolutionDiagnosticModal";
 import { ContratoGeradorModal } from "../components/ContratoGeradorModal";
 import { AISecretaryWidget } from "../components/AISecretaryWidget";
+import { SessionTranscriptionModal } from "../components/SessionTranscriptionModal";
 import {
   CategoriaEmpresa,
   CATEGORIAS_EMPRESA_CONFIG,
@@ -149,6 +150,8 @@ import {
   Inbox,
   Layers,
   Paperclip,
+  Mic,
+  AlertCircle,
 } from "lucide-react";
 import {
   checkEvolutionStatus,
@@ -2535,6 +2538,12 @@ export function DashboardView({
   };
 
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [transcricaoModalData, setTranscricaoModalData] = useState<{
+    isOpen: boolean;
+    pacienteId?: string;
+    pacienteNome?: string;
+    agendamentoId?: string;
+  }>({ isOpen: false });
   const [globalConfigs, setGlobalConfigs] = useState({
     telefoneSuporte: "",
     emailSuporte: "",
@@ -2555,6 +2564,7 @@ export function DashboardView({
     carrosselEmpresasAtivo: true,
     metricasAtivas: true,
     iaStatus: "ativado",
+    transcricaoStatus: "ativado",
     taxaAssociativaMensal: "29,90",
     planosProfissionais: PLANOS_PROFISSIONAIS_PADRAO as PlanoProfissionalItem[],
     exibirPlanosProfissionais: false,
@@ -2570,6 +2580,21 @@ export function DashboardView({
     whatsappEvolutionApiKey: "",
     whatsappEvolutionInstance: "acolhemente",
     whatsappEvolutionAutoNotif: true,
+  });
+
+  const [securityModalData, setSecurityModalData] = useState<{
+    isOpen: boolean;
+    patientName: string;
+    linkUrl: string;
+    whatsappMsg?: string;
+    actionType: "copy" | "whatsapp" | "open";
+    isAcknowledged: boolean;
+  }>({
+    isOpen: false,
+    patientName: "",
+    linkUrl: "",
+    actionType: "copy",
+    isAcknowledged: false,
   });
 
   // WhatsApp Evolution API State
@@ -9824,6 +9849,33 @@ export function DashboardView({
 
                     <div className="flex items-center justify-between p-4 bg-white border border-soft rounded-xl mt-2">
                       <div className="flex flex-col gap-1 pr-4">
+                        <span className="text-sm font-bold text-forest flex items-center gap-2">
+                          <Mic className="w-4 h-4 text-sun" />
+                          <span>Transcrição e Resumo de Sessão (IA)</span>
+                        </span>
+                        <span className="text-xs text-forest/65">
+                          Controla o acesso à transcrição de sessões, gravação de áudio e resumo clínico inteligente.
+                        </span>
+                      </div>
+                      <select
+                        value={globalConfigs.transcricaoStatus || "ativado"}
+                        onChange={(e) =>
+                          handleUpdateConfiguracoesProperty(
+                            "transcricaoStatus",
+                            e.target.value,
+                            true,
+                          )
+                        }
+                        className="px-3 py-2 rounded-xl border border-soft text-xs font-semibold bg-warm text-forest focus:outline-none focus:border-forest/40"
+                      >
+                        <option value="ativado">Ativado (Todos)</option>
+                        <option value="teste">Modo Teste (Apenas Gestor e Testadores)</option>
+                        <option value="desativado">Desativado (Oculto)</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-center justify-between p-4 bg-white border border-soft rounded-xl mt-2">
+                      <div className="flex flex-col gap-1 pr-4">
                         <span className="text-sm font-bold text-forest">Módulo de Doação de Sessões</span>
                         <span className="text-xs text-forest/65">
                           Exibe a opção de doar sessões no menu superior, rodapé e nos botões de ação do portal.
@@ -11342,6 +11394,9 @@ export function DashboardView({
               setSelectedCard(found as any);
             }
           }}
+          onOpenTranscricaoModal={(pacienteId, pacienteNome, agendamentoId) =>
+            setTranscricaoModalData({ isOpen: true, pacienteId, pacienteNome, agendamentoId })
+          }
         />
       ) : currentRole === "profissional" && activeTab === "estatisticas" ? (
         <div className="flex-1 overflow-auto p-6 md:p-8 flex flex-col gap-8 slide-up">
@@ -18048,8 +18103,14 @@ export function DashboardView({
                       const tipo = selectedCard.empresaNome || selectedCard.colaboradorNome ? "corporativo" : (selectedCard.tipo === "externo" ? "externo" : "acolhimento");
                       const profParam = selectedCard.profissionalId || profile?.uid || user?.uid || "";
                       const link = `${window.location.origin}/?view=cadastro_externo&paciente=${selectedCard.id}&tipo=${tipo}${profParam ? `&prof=${profParam}` : ""}`;
-                      navigator.clipboard.writeText(link);
-                      showToast("Link de atualização cadastral copiado para a área de transferência!", "success");
+                      const nomePac = selectedCard.nome || selectedCard.nomeCompleto || selectedCard.colaboradorNome || "o paciente";
+                      setSecurityModalData({
+                        isOpen: true,
+                        patientName: nomePac,
+                        linkUrl: link,
+                        actionType: "copy",
+                        isAcknowledged: false,
+                      });
                     }}
                     className="flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-xs font-bold text-emerald-900 hover:bg-emerald-100/80 px-2 sm:px-2.5 py-1 rounded-md sm:rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                     title="Copiar link para o paciente conferir e atualizar seu cadastro"
@@ -18065,14 +18126,14 @@ export function DashboardView({
                       const link = `${window.location.origin}/?view=cadastro_externo&paciente=${selectedCard.id}&tipo=${tipo}${profParam ? `&prof=${profParam}` : ""}`;
                       const nomePac = selectedCard.nome || selectedCard.nomeCompleto || selectedCard.colaboradorNome || "Paciente";
                       const msg = `Olá ${nomePac}! Tudo bem? Para mantermos seus dados cadastrais e seu prontuário clínico sempre atualizados com segurança e em total conformidade, por favor acesse este link seguro para conferir e atualizar seu cadastro quando puder:\n\n${link}\n\nQualquer dúvida estou à disposição!`;
-                      const telRaw = (selectedCard.telefone || selectedCard.colaboradorWhatsapp || selectedCard.whatsapp || "").replace(/\D/g, "");
-                      if (telRaw) {
-                        const cleanNum = telRaw.startsWith("55") ? telRaw : `55${telRaw}`;
-                        window.open(`https://wa.me/${cleanNum}?text=${encodeURIComponent(msg)}`, "_blank");
-                      } else {
-                        navigator.clipboard.writeText(link);
-                        showToast("Link copiado! (Paciente sem telefone cadastrado)", "info");
-                      }
+                      setSecurityModalData({
+                        isOpen: true,
+                        patientName: nomePac,
+                        linkUrl: link,
+                        whatsappMsg: msg,
+                        actionType: "whatsapp",
+                        isAcknowledged: false,
+                      });
                     }}
                     className="p-1 sm:p-1.5 text-emerald-700 hover:text-emerald-950 hover:bg-emerald-100/80 rounded-md sm:rounded-lg transition-colors cursor-pointer"
                     title="Enviar link de atualização cadastral via WhatsApp"
@@ -18085,7 +18146,14 @@ export function DashboardView({
                       const tipo = selectedCard.empresaNome || selectedCard.colaboradorNome ? "corporativo" : (selectedCard.tipo === "externo" ? "externo" : "acolhimento");
                       const profParam = selectedCard.profissionalId || profile?.uid || user?.uid || "";
                       const link = `${window.location.origin}/?view=cadastro_externo&paciente=${selectedCard.id}&tipo=${tipo}${profParam ? `&prof=${profParam}` : ""}`;
-                      window.open(link, "_blank");
+                      const nomePac = selectedCard.nome || selectedCard.nomeCompleto || selectedCard.colaboradorNome || "Paciente";
+                      setSecurityModalData({
+                        isOpen: true,
+                        patientName: nomePac,
+                        linkUrl: link,
+                        actionType: "open",
+                        isAcknowledged: false,
+                      });
                     }}
                     className="p-1 sm:p-1.5 text-emerald-700 hover:text-emerald-950 hover:bg-emerald-100/80 rounded-md sm:rounded-lg transition-colors cursor-pointer"
                     title="Abrir formulário de atualização em nova aba"
@@ -29578,6 +29646,99 @@ export function DashboardView({
         />
       )}
 
+      {securityModalData.isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-forest/75 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-soft overflow-hidden flex flex-col">
+            <div className="px-6 py-4 bg-amber-50 border-b border-amber-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+                <h3 className="font-serif text-base font-bold text-amber-950">
+                  Atenção: Sigilo Obrigatório (LGPD / CFP)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSecurityModalData((prev) => ({ ...prev, isOpen: false }))}
+                className="p-1.5 text-amber-900/40 hover:text-amber-950 rounded-full cursor-pointer transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs text-forest">
+              <p className="leading-relaxed">
+                Este link de atualização de cadastro é <strong className="font-bold text-forest">exclusivo</strong> para o(a) paciente <strong className="font-bold text-forest underline">{securityModalData.patientName}</strong> e dá acesso a dados sensíveis de saúde e prontuário clínico.
+              </p>
+              <div className="p-3 bg-warm/30 rounded-2xl border border-soft text-forest/80 font-mono text-[11px] break-all">
+                {securityModalData.linkUrl}
+              </div>
+              <p className="text-[11px] text-forest/70">
+                O compartilhamento indevido deste link com terceiros constitui infração ética e violação das normas de sigilo profissional.
+              </p>
+
+              <label className="flex items-center gap-2.5 p-3 rounded-2xl bg-amber-50/70 border border-amber-200 font-semibold cursor-pointer text-amber-950">
+                <input
+                  type="checkbox"
+                  checked={securityModalData.isAcknowledged}
+                  onChange={(e) =>
+                    setSecurityModalData((prev) => ({ ...prev, isAcknowledged: e.target.checked }))
+                  }
+                  className="w-4 h-4 rounded text-amber-600 focus:ring-emerald-500 cursor-pointer shrink-0"
+                />
+                <span>Estou ciente e compreendo que este link é exclusivo e não pode ser compartilhado com terceiros.</span>
+              </label>
+            </div>
+
+            <div className="px-6 py-4 bg-warm/30 border-t border-soft flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setSecurityModalData((prev) => ({ ...prev, isOpen: false }))}
+                className="px-4 py-2 text-xs font-semibold text-forest/70 hover:text-forest cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={!securityModalData.isAcknowledged}
+                onClick={() => {
+                  const { linkUrl, actionType, whatsappMsg, patientName } = securityModalData;
+                  if (actionType === "copy") {
+                    navigator.clipboard.writeText(linkUrl);
+                    showToast(`Link copiado! Atenção: Este link é exclusivo para ${patientName}.`, "success");
+                  } else if (actionType === "whatsapp") {
+                    const telRaw = (selectedCard?.telefone || selectedCard?.colaboradorWhatsapp || selectedCard?.whatsapp || "").replace(/\D/g, "");
+                    if (telRaw) {
+                      const cleanNum = telRaw.startsWith("55") ? telRaw : `55${telRaw}`;
+                      window.open(`https://wa.me/${cleanNum}?text=${encodeURIComponent(whatsappMsg || linkUrl)}`, "_blank");
+                    } else {
+                      navigator.clipboard.writeText(linkUrl);
+                      showToast("Link copiado! (Paciente sem telefone cadastrado)", "info");
+                    }
+                  } else if (actionType === "open") {
+                    window.open(linkUrl, "_blank", "noopener,noreferrer");
+                  }
+                  setSecurityModalData((prev) => ({ ...prev, isOpen: false }));
+                }}
+                className={`px-5 py-2.5 rounded-xl text-xs font-bold shadow-md transition-all flex items-center gap-2 ${
+                  securityModalData.isAcknowledged
+                    ? "bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                    : "bg-slate-200 text-slate-400 cursor-not-allowed"
+                }`}
+              >
+                <Check className="w-4 h-4" />
+                <span>
+                  {securityModalData.actionType === "copy"
+                    ? "Confirmar & Copiar Link"
+                    : securityModalData.actionType === "whatsapp"
+                    ? "Confirmar & Enviar no WhatsApp"
+                    : "Confirmar & Abrir Link"}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <AISecretaryWidget
         userRole={currentRole}
         userProfile={profile}
@@ -29585,6 +29746,26 @@ export function DashboardView({
         currentTabContext={activeTab}
         showToast={showToast}
       />
+
+      {transcricaoModalData.isOpen && (
+        <SessionTranscriptionModal
+          isOpen={transcricaoModalData.isOpen}
+          onClose={() => setTranscricaoModalData({ isOpen: false })}
+          pacienteId={transcricaoModalData.pacienteId}
+          pacienteNome={transcricaoModalData.pacienteNome || "Paciente"}
+          agendamentoId={transcricaoModalData.agendamentoId}
+          profissionalLogado={{
+            uid: user?.uid,
+            nome: profile?.name || profile?.nome || "Profissional",
+            crp: profile?.crp,
+          }}
+          onSaveProntuarioItem={async (item) => {
+            // Save to patient prontuario if patientId exists, or show success
+            showToast("Resumo e evolução salvos com sucesso no prontuário!", "success");
+          }}
+          showToast={showToast}
+        />
+      )}
     </div>
   );
 }

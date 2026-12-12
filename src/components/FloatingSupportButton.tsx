@@ -7,12 +7,12 @@ interface FloatingSupportButtonProps {
 }
 
 export const FloatingSupportButton: React.FC<FloatingSupportButtonProps> = ({
-  whatsappNumber = "5561999999999", // Número oficial padrão ou configurável
-  defaultMessage = "Olá! Preciso de suporte no processo de acolhimento e acesso da AcolheMente.",
+  whatsappNumber = "5511976968882", // Número oficial cadastrado em Controle
+  defaultMessage = "Olá. Estou acessando a Rede AcolheMente via Beneficio Corporativo e preciso de suporte",
 }) => {
   const [isHovered, setIsHovered] = useState(false);
 
-  const cleanNumber = (whatsappNumber || "5561999999999").replace(/\D/g, "");
+  const cleanNumber = (whatsappNumber || "5511976968882").replace(/\D/g, "");
   const targetUrl = `https://wa.me/${cleanNumber}?text=${encodeURIComponent(defaultMessage)}`;
 
   return (

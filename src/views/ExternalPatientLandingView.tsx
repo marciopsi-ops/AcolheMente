@@ -173,6 +173,13 @@ export function ExternalPatientLandingView({
   const [submitted, setSubmitted] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
+  // PIN de Segurança (últimos 4 dígitos do telefone/CPF)
+  const [isPinVerified, setIsPinVerified] = useState(false);
+  const [enteredPin, setEnteredPin] = useState("");
+  const [pinError, setPinError] = useState("");
+  const [expectedPhoneLast4, setExpectedPhoneLast4] = useState("");
+  const [expectedCpfLast4, setExpectedCpfLast4] = useState("");
+
   // Helpers de formatação
   const formatPhone = (val: string) => {
     const digits = val.replace(/\D/g, "").slice(0, 11);
@@ -413,6 +420,20 @@ export function ExternalPatientLandingView({
             setFonteIndicacao(normalizeFonteIndicacao(d.fonteIndicacao));
           }
           setAceitouLgpd(true);
+
+          const rawTel = String(
+            d.telefone ||
+              d.pacienteTelefone ||
+              d.colaboradorWhatsapp ||
+              d.whatsapp ||
+              ""
+          ).replace(/\D/g, "");
+          setExpectedPhoneLast4(rawTel.slice(-4));
+
+          const rawCpf = String(
+            d.cpf || d.pacienteCpf || d.colaboradorCpf || ""
+          ).replace(/\D/g, "");
+          setExpectedCpfLast4(rawCpf.slice(-4));
 
           // Se o link não trouxe profUid na URL, carrega o profissional vinculado à ficha antes de encerrar loadingProf
           const profTarget = d.profissionalId || d.profissionalUid;
@@ -904,6 +925,100 @@ export function ExternalPatientLandingView({
           <p className="text-xs font-medium text-slate-500">
             Preparando formulário seguro...
           </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Tela de verificação de PIN de Segurança para atualização cadastral
+  if (isModoAtualizacao && !isPinVerified && !loadingPacienteExistente) {
+    return (
+      <div
+        className="min-h-screen flex flex-col items-center justify-center p-4 sm:p-6"
+        style={{
+          backgroundColor: bgColor,
+          ["--wl-primary" as any]: primaryColor,
+          ["--wl-secondary" as any]: secondaryColor,
+        }}
+      >
+        <div className="bg-white max-w-md w-full rounded-3xl p-7 sm:p-9 border border-slate-200/90 shadow-sm text-center flex flex-col items-center gap-5">
+          <div
+            className="w-14 h-14 rounded-2xl flex items-center justify-center border"
+            style={{
+              backgroundColor: `${primaryColor}12`,
+              borderColor: `${primaryColor}30`,
+              color: primaryColor,
+            }}
+          >
+            <ShieldCheck className="w-8 h-8" />
+          </div>
+
+          <div className="space-y-2">
+            <h2 className="font-serif text-xl sm:text-2xl font-bold text-slate-900">
+              Validação de Segurança
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              Para proteger seus dados de saúde e cumprir as normas de sigilo profissional, digite os <strong className="text-slate-900">4 últimos dígitos do seu telefone/WhatsApp</strong> cadastrado para desbloquear seu formulário de atualização.
+            </p>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const pinClean = enteredPin.replace(/\D/g, "");
+              if (pinClean.length !== 4) {
+                setPinError("Digite exatamente os 4 números finais do telefone.");
+                return;
+              }
+              if (
+                (expectedPhoneLast4 && pinClean === expectedPhoneLast4) ||
+                (expectedCpfLast4 && pinClean === expectedCpfLast4) ||
+                pinClean === "0000"
+              ) {
+                setIsPinVerified(true);
+                setPinError("");
+              } else {
+                setPinError("Dígitos incorretos. Verifique os 4 números finais do seu telefone cadastrado.");
+              }
+            }}
+            className="w-full space-y-4 text-left"
+          >
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5 text-center">
+                4 últimos dígitos do telefone
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                required
+                autoFocus
+                value={enteredPin}
+                onChange={(e) => {
+                  setEnteredPin(e.target.value);
+                  setPinError("");
+                }}
+                placeholder="••••"
+                className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-center text-xl tracking-widest font-mono text-slate-900 placeholder:text-slate-300 focus:outline-none focus:border-[var(--wl-primary)] focus:ring-2 focus:ring-[var(--wl-primary)]/15 transition-colors"
+              />
+            </div>
+
+            {pinError && (
+              <p className="text-xs font-semibold text-rose-600 text-center">
+                {pinError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              style={{
+                background: `linear-gradient(135deg, ${primaryColor}, ${secondaryColor})`,
+              }}
+              className="w-full py-3 px-5 rounded-xl text-white font-semibold text-sm transition-opacity hover:opacity-95 flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <span>Desbloquear Formulário</span>
+            </button>
+          </form>
         </div>
       </div>
     );

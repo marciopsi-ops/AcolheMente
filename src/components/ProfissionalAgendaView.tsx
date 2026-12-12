@@ -38,6 +38,7 @@ import {
   Send,
   Mail,
   RefreshCw,
+  Mic,
 } from "lucide-react";
 import {
   collection,
@@ -108,6 +109,7 @@ interface ProfissionalAgendaViewProps {
   initialPacienteId?: string | null;
   onClearInitialPacienteId?: () => void;
   onGoToPlanos?: () => void;
+  onOpenTranscricaoModal?: (pacienteId?: string, pacienteNome?: string, agendamentoId?: string) => void;
 }
 
 type ViewMode = "dia" | "semana" | "mes" | "lista";
@@ -241,6 +243,7 @@ export function ProfissionalAgendaView({
   initialPacienteId,
   onClearInitialPacienteId,
   onGoToPlanos,
+  onOpenTranscricaoModal,
 }: ProfissionalAgendaViewProps) {
   // Verificação de Plano Integrar / Credenciais com Acesso Total (libera carteira de pacientes externos)
   const isPlanoAvancado = useMemo(() => {
@@ -3320,6 +3323,19 @@ export function ProfissionalAgendaView({
                         >
                           <FileText className="w-3.5 h-3.5 text-forest/70" />
                           <span>Ficha</span>
+                        </button>
+                      )}
+
+                      {/* Transcrever / Áudio */}
+                      {onOpenTranscricaoModal && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenTranscricaoModal(item.pacienteId, item.pacienteNome, item.id)}
+                          title="Transcrever Sessão / Áudio Inteligente"
+                          className="px-3 py-1.5 rounded-xl border border-sun/60 bg-sun-light/40 hover:bg-sun text-forest text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer"
+                        >
+                          <Mic className="w-3.5 h-3.5 text-forest" />
+                          <span>Áudio / IA</span>
                         </button>
                       )}
 

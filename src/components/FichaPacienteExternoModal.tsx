@@ -773,6 +773,7 @@ export function FichaPacienteExternoModal({
 
   const [seccoesModalOpen, setSeccoesModalOpen] = useState(false);
   const [pendingActionType, setPendingActionType] = useState<"copy" | "whatsapp" | "open">("copy");
+  const [isLinkAcknowledged, setIsLinkAcknowledged] = useState(false);
   const [formSeccoes, setFormSeccoes] = useState({
     pessoais: true,
     endereco: true,
@@ -791,6 +792,7 @@ export function FichaPacienteExternoModal({
 
   const handleTriggerUpdateLink = (actionType: "copy" | "whatsapp" | "open") => {
     setPendingActionType(actionType);
+    setIsLinkAcknowledged(false);
     setSeccoesModalOpen(true);
   };
 
@@ -799,7 +801,7 @@ export function FichaPacienteExternoModal({
 
     if (pendingActionType === "copy") {
       navigator.clipboard.writeText(finalUrl);
-      showToast("Link de atualização cadastral (com seções selecionadas) copiado!", "success");
+      showToast(`Link copiado! Atenção: Este link é exclusivo para ${nomeDisplay} e contém dados sigilosos. Não o compartilhe com outras pessoas.`, "success");
     } else if (pendingActionType === "whatsapp") {
       const msg = `Olá ${nomeDisplay}! Tudo bem? Para mantermos seus dados cadastrais e fiscais sempre atualizados para emissão de recibos e contrato terapêutico, por favor acesse este link seguro para conferir e atualizar seu cadastro quando puder:\n\n${finalUrl}\n\nQualquer dúvida estou à disposição!`;
       openWhatsApp(msg);
@@ -3312,6 +3314,25 @@ export function FichaPacienteExternoModal({
               </label>
             </div>
 
+            <div className="mx-6 p-3.5 bg-amber-50 border border-amber-200 rounded-2xl text-[11px] text-amber-900 space-y-2">
+              <div className="font-bold flex items-center gap-1.5 text-amber-950">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Atenção: Sigilo Obrigatório (LGPD e CFP)</span>
+              </div>
+              <p className="leading-relaxed">
+                Este link é exclusivo para <strong className="font-bold text-amber-950">{nomeDisplay}</strong> e dá acesso aos dados e prontuário clínico. O compartilhamento indevido viola o sigilo ético profissional.
+              </p>
+              <label className="flex items-center gap-2 pt-1 font-semibold cursor-pointer text-amber-950">
+                <input
+                  type="checkbox"
+                  checked={isLinkAcknowledged}
+                  onChange={(e) => setIsLinkAcknowledged(e.target.checked)}
+                  className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer shrink-0"
+                />
+                <span>Estou ciente e compreendo que este link é exclusivo e não pode ser compartilhado com terceiros.</span>
+              </label>
+            </div>
+
             <div className="px-6 py-4 bg-warm/30 border-t border-soft flex items-center justify-end gap-3">
               <button
                 type="button"
@@ -3322,8 +3343,13 @@ export function FichaPacienteExternoModal({
               </button>
               <button
                 type="button"
+                disabled={!isLinkAcknowledged}
                 onClick={handleExecuteUpdateLink}
-                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md transition-all cursor-pointer flex items-center gap-2"
+                className={`px-5 py-2.5 rounded-xl text-xs font-bold shadow-md transition-all flex items-center gap-2 ${
+                  isLinkAcknowledged
+                    ? "bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                    : "bg-slate-200 text-slate-400 cursor-not-allowed"
+                }`}
               >
                 <Check className="w-4 h-4" />
                 <span>

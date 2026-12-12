@@ -1359,6 +1359,79 @@ Seu papel é:
     }
   });
 
+  // 11. Session Transcription & Summary Endpoint (@google/genai SDK)
+  app.post("/api/transcribe-session", async (req, res) => {
+    try {
+      const { audioBase64, mimeType, pacienteNome } = req.body;
+      const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY || "";
+      if (!apiKey) {
+        return res.json({
+          success: false,
+          error: "Chave da API Gemini não configurada no servidor (GEMINI_API_KEY).",
+        });
+      }
+
+      if (!audioBase64) {
+        return res.json({
+          success: false,
+          error: "Nenhum dado de áudio foi enviado para transcrição.",
+        });
+      }
+
+      const { GoogleGenAI } = await import("@google/genai");
+      const ai = new GoogleGenAI({ apiKey });
+
+      const prompt = `Você é um assistente clínico de inteligência artificial especialista em psicologia e saúde mental na plataforma AcolheMente.
+Analise o áudio completo da sessão terapêutica com o(a) paciente ${pacienteNome || "Paciente"}.
+
+Gere um relatório estruturado em formato JSON rigoroso contendo EXATAMENTE 3 chaves:
+1. "transcription": "Transcrição integral fiel de toda a fala dos participantes da sessão."
+2. "summary": "Resumo clínico estruturado para o prontuário em conformidade com as normas do CFP (Evolução, Humor/Estado Geral, Temas Abordados e Análise Terapêutica)."
+3. "pendencias": "Lista em tópicos claros e objetivos das tarefas, reflexões ou combinados definidos para a próxima sessão."
+
+Responda APENAS com o JSON válido contendo essas 3 chaves, sem texto adicional antes ou depois.`;
+
+      const response = await ai.models.generateContent({
+        model: "gemini-3.5-flash-lite",
+        contents: [
+          {
+            inlineData: {
+              mimeType: mimeType || "audio/webm",
+              data: audioBase64,
+            },
+          },
+          { text: prompt },
+        ],
+      });
+
+      const rawText = response.text || "";
+      let parsedData: any = {};
+      try {
+        const cleaned = rawText.replace(/```json/g, "").replace(/```/g, "").trim();
+        parsedData = JSON.parse(cleaned);
+      } catch (parseErr) {
+        parsedData = {
+          transcription: rawText,
+          summary: "Resumo gerado com base na sessão.",
+          pendencias: "Revisar combinados na próxima sessão.",
+        };
+      }
+
+      return res.json({
+        success: true,
+        transcription: parsedData.transcription || rawText,
+        summary: parsedData.summary || "Resumo não gerado.",
+        pendencias: parsedData.pendencias || "Sem pendências.",
+      });
+    } catch (err: any) {
+      console.error("[Transcribe Session Error]", err);
+      return res.json({
+        success: false,
+        error: err?.message || "Erro ao processar áudio da sessão com o Gemini.",
+      });
+    }
+  });
+
   // Guaranteed JSON response for unhandled /api/* routes (prevents returning SPA index.html to API fetch calls)
   app.all("/api/*", (req, res) => {
     res.json({
